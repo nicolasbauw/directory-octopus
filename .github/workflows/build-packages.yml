@@ -1,0 +1,243 @@
+name: Build packages
+
+# Uniquement manuel (workflow_dispatch) — même raisonnement que pour bytebox
+# (amstrad_cpc/.github/workflows/build-packages.yml) : packaging/homebrew/
+# directory-octopus.rb épinglera un sha256 du tarball macOS, calculable
+# seulement une fois ce tarball effectivement publié sur theorangenerd.ovh —
+# un run automatique au moment du push de tag construirait donc toujours
+# avant que ce sha256 ne soit à jour, pour rien. `tag` précise quel tag
+# construire (obligatoire même sans publication : c'est lui qui détermine le
+# commit réellement construit) ; `publish` décide en plus si les artefacts
+# doivent être attachés à la release de ce tag.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build from"
+        type: string
+        default: ""
+      publish:
+        description: "Attach the build artifacts to this tag's GitHub release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  # AppImage (Linux). Contrairement à bytebox (SDL2), egui/eframe n'a pas de
+  # dépendance à lier statiquement : les bibliothèques système ci-dessous ne
+  # sont que des *-dev nécessaires au LIEN (X11/Wayland/xkbcommon pour
+  # winit, D-Bus/udev pour accesskit) — linuxdeploy embarque ensuite les .so
+  # partagées correspondantes dans l'AppDir, donc l'AppImage reste
+  # utilisable sur une distribution qui n'a pas ces paquets -dev installés.
+  #
+  # On NE fait PAS de `rm -rf .git` ici (contrairement à bytebox) : le hash
+  # de commit affiché dans le pop-up "About" (cf. build.rs) vient soit du
+  # fichier GIT_COMMIT substitué par `git archive` (tarball de release,
+  # sans .git), soit — ici, dans un checkout normal — d'un `git rev-parse`
+  # de secours qui a justement besoin de .git pour rapporter le bon commit.
+  # Le supprimer ferait juste perdre cette info pour rien.
+  appimage:
+    runs-on: ubuntu-latest
+    steps:
+      # ref explicite : sans elle, un déclenchement manuel checkout la
+      # branche choisie dans l'interface "Run workflow" à son commit le
+      # plus récent, pas le tag donné en entrée.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxext-dev libxrandr-dev \
+            libxcursor-dev libxi-dev libxinerama-dev libxss-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libdbus-1-dev libudev-dev
+
+      - name: Build
+        run: cargo build --release --locked
+
+      # UPX : même compression que packaging/PKGBUILD*, pour un artefact
+      # cohérent avec le paquet Arch (voir Cargo.toml [profile.release]).
+      - name: Compress with UPX
+        run: |
+          sudo apt-get install -y upx-ucl
+          upx --best target/release/directory_octopus
+
+      # linuxdeploy assemble l'AppDir (résolution des bibliothèques
+      # partagées restantes, génération de l'AppRun) puis produit l'AppImage.
+      # APPIMAGE_EXTRACT_AND_RUN : les runners GitHub n'ont pas FUSE, requis
+      # par défaut pour exécuter une AppImage (linuxdeploy/appimagetool sont
+      # eux-mêmes distribués comme des AppImages) — cette variable leur fait
+      # extraire puis lancer leur contenu directement à la place.
+      #
+      # --executable/--icon-file copient le fichier donné SOUS SON PROPRE
+      # NOM dans l'AppDir : packaging/directory-octopus.desktop porte
+      # Exec=directory-octopus et Icon=directory-octopus, donc le binaire
+      # (nommé directory_octopus par Cargo, avec un underscore) et l'icône
+      # doivent être renommés/copiés sous le nom attendu au préalable.
+      - name: Assemble the AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          ARCH: x86_64
+        run: |
+          wget -q -O linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x linuxdeploy
+          cp target/release/directory_octopus directory-octopus
+          cp assets/icon.png directory-octopus.png
+          ./linuxdeploy --appdir AppDir \
+            --executable directory-octopus \
+            --desktop-file packaging/directory-octopus.desktop \
+            --icon-file directory-octopus.png \
+            --output appimage
+          mv ./*.AppImage "directory-octopus-${{ inputs.tag }}-x86_64.AppImage"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: directory-octopus-appimage
+          path: directory-octopus-*.AppImage
+
+      - name: Attach to the GitHub release
+        if: inputs.publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          files: directory-octopus-*.AppImage
+
+  # MSI Windows : compilé nativement sur un runner Windows (toolchain MSVC
+  # déjà en place). cargo-wix (WiX Toolset v3) génère le .msi à partir de
+  # wix/main.wxs.
+  #
+  # AUCUN TEST RÉEL EFFECTUÉ SUR WINDOWS À CE STADE : ce job prouve que ça
+  # compile et s'empaquette, pas que ça se lance correctement chez un
+  # utilisateur — à vérifier manuellement dès que possible.
+  windows-msi:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-wix
+        run: cargo install cargo-wix --locked
+
+      - name: Install WiX Toolset v3
+        run: choco install wixtoolset -y --no-progress
+
+      - name: Add WiX Toolset to PATH
+        shell: pwsh
+        run: |
+          $wixBin = Get-ChildItem "C:\Program Files (x86)\WiX Toolset v3*\bin" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $wixBin) { throw "WiX Toolset bin folder not found" }
+          echo "$($wixBin.FullName)" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build
+        run: cargo build --release --locked
+
+      # --no-build : on a déjà compilé nous-mêmes juste au-dessus — cargo-wix
+      # ne doit pas relancer son propre `cargo build` par défaut.
+      - name: Package the MSI
+        run: cargo wix --no-build --profile release --nocapture -o target/wix/
+
+      - name: Rename the installer
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem target/wix/*.msi | Select-Object -First 1
+          Rename-Item $msi.FullName "directory-octopus-${{ inputs.tag }}-x86_64.msi"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: directory-octopus-windows-msi
+          path: target/wix/directory-octopus-*.msi
+
+      - name: Attach to the GitHub release
+        if: inputs.publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          files: target/wix/directory-octopus-*.msi
+
+  # macOS : compilé directement, pas via `brew install --build-from-source` —
+  # comme amstrad_cpc, ce dépôt est privé, donc Homebrew (ou n'importe qui)
+  # ne peut plus en télécharger le tarball source anonymement.
+  # packaging/homebrew/directory-octopus.rb pointe vers le binaire déjà
+  # construit ici, hébergé sur theorangenerd.ovh, pas vers ce dépôt. Ce job
+  # ne "teste" donc pas la Formula de bout en bout : elle télécharge un
+  # fichier qui n'existe sur ce site qu'une fois publié à la main après ce
+  # run, pas pendant.
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Compress with UPX
+        run: |
+          brew install upx
+          upx --best target/release/directory_octopus
+
+      # Reconstruit un vrai bundle .app : c'est ce qui donne une icône et un
+      # comportement d'appli GUI sous macOS, jamais un exécutable Unix nu.
+      - name: Assemble the .app bundle
+        run: |
+          mkdir -p dist
+          cp target/release/directory_octopus dist/directory-octopus
+          app=dist/DirectoryOctopus.app
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          ln -s ../../../directory-octopus "$app/Contents/MacOS/directory-octopus"
+          cp assets/icon.icns "$app/Contents/Resources/directory-octopus.icns"
+          cat > "$app/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Directory Octopus</string>
+            <key>CFBundleDisplayName</key><string>Directory Octopus</string>
+            <key>CFBundleIdentifier</key><string>net.bauw.directory-octopus</string>
+            <key>CFBundleVersion</key><string>${{ inputs.tag }}</string>
+            <key>CFBundleShortVersionString</key><string>${{ inputs.tag }}</string>
+            <key>CFBundleExecutable</key><string>directory-octopus</string>
+            <key>CFBundleIconFile</key><string>directory-octopus.icns</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+          </dict>
+          </plist>
+          PLIST
+          tar -C dist -czf "directory-octopus-${{ inputs.tag }}-macos-arm64.tar.gz" directory-octopus DirectoryOctopus.app
+
+      # À recopier dans packaging/homebrew/directory-octopus.rb après avoir
+      # mis ce tarball en ligne sur theorangenerd.ovh — même geste manuel
+      # que le sha256 de PKGBUILD, pour la même raison : ce hash ne peut
+      # exister avant que le fichier qu'il décrit soit, lui, publié.
+      - name: Print the sha256 for the Homebrew formula
+        run: shasum -a 256 "directory-octopus-${{ inputs.tag }}-macos-arm64.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: directory-octopus-macos
+          path: directory-octopus-*.tar.gz
+
+      - name: Attach to the GitHub release
+        if: inputs.publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          files: directory-octopus-*.tar.gz
