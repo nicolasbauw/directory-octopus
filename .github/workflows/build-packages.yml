@@ -82,10 +82,17 @@ jobs:
       # Exec=directory-octopus et Icon=directory-octopus, donc le binaire
       # (nommé directory_octopus par Cargo, avec un underscore) et l'icône
       # doivent être renommés/copiés sous le nom attendu au préalable.
+      #
+      # NO_STRIP : linuxdeploy tente par défaut de `strip` le binaire déployé
+      # dans l'AppDir. Déjà compressé par UPX, celui-ci n'a plus de sections
+      # ELF normales ("has no sections"), ce qui fait échouer ce strip — sans
+      # perte réelle, puisque [profile.release] strip=true l'a déjà strippé
+      # à la compilation, avant même la compression UPX.
       - name: Assemble the AppImage
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
           ARCH: x86_64
+          NO_STRIP: "1"
         run: |
           wget -q -O linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           chmod +x linuxdeploy
