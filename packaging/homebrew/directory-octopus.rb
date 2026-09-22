@@ -9,12 +9,9 @@ class DirectoryOctopus < Formula
   # plus construit "from source" en CI depuis ce tarball : plus personne
   # d'autre que l'auteur ne peut télécharger le tarball source d'un dépôt
   # privé.
-  url "https://theorangenerd.ovh/directory-octopus/directory-octopus-1.0.0-macos-arm64.tar.gz"
+  url "https://theorangenerd.ovh/doctopus/directory-octopus-1.0.0-macos-arm64.tar.gz"
   version "1.0.0"
-  # Placeholder — remplacer par la sortie de l'étape "Print the sha256 for
-  # the Homebrew formula" du job macOS, une fois le tarball ci-dessus
-  # effectivement publié sur theorangenerd.ovh.
-  sha256 "0000000000000000000000000000000000000000000000000000000000000"
+  sha256 "ae3f10a7f2f2ebfc177e949f1e389791959e44165535e9ddfdb1a8afd441af32"
   license "MIT OR Apache-2.0"
 
   def install
