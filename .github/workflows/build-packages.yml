@@ -97,7 +97,10 @@ jobs:
           wget -q -O linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           chmod +x linuxdeploy
           cp target/release/directory_octopus directory-octopus
-          cp assets/icon.png directory-octopus.png
+          # linuxdeploy exige une résolution normalisée (spec freedesktop
+          # icon-theme) : assets/icon.png (1254x1254) n'en fait pas partie.
+          sudo apt-get install -y imagemagick
+          convert assets/icon.png -resize 512x512 directory-octopus.png
           ./linuxdeploy --appdir AppDir \
             --executable directory-octopus \
             --desktop-file packaging/directory-octopus.desktop \
