@@ -189,10 +189,9 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
-      - name: Compress with UPX
-        run: |
-          brew install upx
-          upx --best target/release/directory_octopus
+      # Pas de compression UPX ici (contrairement à Linux/Windows) : UPX ne
+      # supporte pas les binaires macOS ("CantPackException: macOS is
+      # currently not supported").
 
       # Reconstruit un vrai bundle .app : c'est ce qui donne une icône et un
       # comportement d'appli GUI sous macOS, jamais un exécutable Unix nu.
