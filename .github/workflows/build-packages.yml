@@ -230,7 +230,23 @@ jobs:
           </dict>
           </plist>
           PLIST
-          tar -C dist -czf "directory-octopus-${{ inputs.tag }}-macos-arm64.tar.gz" directory-octopus DirectoryOctopus.app
+
+      # Signature ad-hoc (pas de compte Apple Developer, donc pas
+      # d'identité "Developer ID" ni de notarisation) : sur Apple Silicon,
+      # le noyau refuse d'exécuter du code Mach-O totalement non signé,
+      # indépendamment de la quarantaine/Gatekeeper — `spctl -a` rapportait
+      # "no usable signature" et `codesign -dv` "code object is not signed
+      # at all" sur les artefacts précédents, faute de cette étape. `--deep`
+      # signe aussi le binaire imbriqué dans le bundle ; le binaire nu
+      # (dist/directory-octopus, utilisé par `bin.install` dans la Formula)
+      # est signé séparément puisqu'il sort du bundle.
+      - name: Ad-hoc sign the binary and the .app bundle
+        run: |
+          codesign --force --sign - dist/directory-octopus
+          codesign --force --deep --sign - dist/DirectoryOctopus.app
+
+      - name: Package the tarball
+        run: tar -C dist -czf "directory-octopus-${{ inputs.tag }}-macos-arm64.tar.gz" directory-octopus DirectoryOctopus.app
 
       # À recopier dans packaging/homebrew/directory-octopus.rb après avoir
       # mis ce tarball en ligne sur theorangenerd.ovh — même geste manuel
