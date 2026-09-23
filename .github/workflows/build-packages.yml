@@ -211,7 +211,7 @@ jobs:
           cp target/release/directory_octopus dist/directory-octopus
           app=dist/DirectoryOctopus.app
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-          ln -s ../../../directory-octopus "$app/Contents/MacOS/directory-octopus"
+          cp dist/directory-octopus "$app/Contents/MacOS/directory-octopus"
           cp assets/icon.icns "$app/Contents/Resources/directory-octopus.icns"
           cat > "$app/Contents/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
