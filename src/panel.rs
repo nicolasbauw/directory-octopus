@@ -1,16 +1,35 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime};
 
-use egui::{Color32, RichText, ScrollArea, Sense, Ui, Vec2};
+use chrono::{DateTime, Local};
+use egui::{Color32, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2};
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::theme;
+
+/// Délai d'attente après le dernier événement filesystem reçu avant de
+/// relire réellement le dossier : une copie ou une extraction d'archive
+/// génère une rafale d'événements coup sur coup, et on ne veut relire le
+/// répertoire (I/O disque) qu'une fois cette rafale retombée, pas à chaque
+/// événement individuel.
+const FS_WATCH_DEBOUNCE: Duration = Duration::from_millis(300);
 
 #[derive(Clone)]
 pub struct FileEntry {
     pub name: String,
     pub size: Option<u64>,
     pub is_dir: bool,
+    pub modified: Option<SystemTime>,
+}
+
+/// Format court "AAAA-MM-JJ HH:MM", identique pour toutes les lignes
+/// affichées quelle que soit la date (pas de format relatif type "hier").
+fn format_modified(modified: SystemTime) -> String {
+    let datetime: DateTime<Local> = modified.into();
+    datetime.format("%Y-%m-%d %H:%M").to_string()
 }
 
 pub struct PanelState {
@@ -21,6 +40,11 @@ pub struct PanelState {
     pub title: String,
     pub size_label: String,
     pub path: String,
+    /// Contenu affiché/édité dans la barre de chemin : suit `path` tant que
+    /// l'utilisateur ne tape pas, mais diverge librement pendant la saisie
+    /// (avant validation par Entrée) sans perturber `path`, dont le reste du
+    /// code dépend pour connaître le répertoire réellement affiché.
+    pub path_input: String,
     pub entries: Vec<FileEntry>,
     /// Indices des éléments sélectionnés (fichiers et/ou dossiers mélangés).
     /// Sélectionner dans l'autre panneau vide cette liste (cf. app.rs).
@@ -29,6 +53,16 @@ pub struct PanelState {
     /// dernier élément cliqué en clic simple ou Ctrl+clic.
     pub range_anchor: Option<usize>,
     pub active: bool,
+    /// Surveillance du dossier affiché (inotify/FSEvents/ReadDirectoryChangesW
+    /// selon l'OS, via `notify`). Doit rester en vie tant qu'on veut recevoir
+    /// des événements : `None` si son installation a échoué (permissions,
+    /// dossier disparu...), auquel cas ce panneau ne s'actualise simplement
+    /// plus tout seul, sans planter pour autant.
+    watcher: Option<RecommendedWatcher>,
+    fs_events: Option<mpsc::Receiver<()>>,
+    /// Horodatage du premier événement non encore traité d'une rafale, pour
+    /// le debounce (cf. `FS_WATCH_DEBOUNCE`).
+    pending_refresh_since: Option<Instant>,
 }
 
 impl PanelState {
@@ -38,10 +72,14 @@ impl PanelState {
             title: String::new(),
             size_label: "--".to_owned(),
             path: String::new(),
+            path_input: String::new(),
             entries: Vec::new(),
             selected: HashSet::new(),
             range_anchor: None,
             active: false,
+            watcher: None,
+            fs_events: None,
+            pending_refresh_since: None,
         };
         panel.navigate_to(path);
         panel
@@ -56,9 +94,49 @@ impl PanelState {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| path.display().to_string());
         self.path = path.display().to_string();
+        self.path_input = self.path.clone();
         self.entries = read_directory(&path);
         self.selected.clear();
         self.range_anchor = None;
+        self.pending_refresh_since = None;
+        // Remplacer `self.watcher` fait tomber l'ancien : sa surveillance de
+        // l'ancien dossier s'arrête d'elle-même (Drop de `RecommendedWatcher`).
+        let (watcher, fs_events) = watch_directory(&path);
+        self.watcher = watcher;
+        self.fs_events = fs_events;
+    }
+
+    /// Relit le contenu du dossier actuellement affiché sans changer de
+    /// répertoire ni retoucher le watcher — utilisé quand celui-ci signale un
+    /// changement externe (cf. `poll_fs_changes`).
+    fn refresh(&mut self) {
+        self.entries = read_directory(Path::new(&self.path));
+        // Les index sélectionnés ne correspondent plus forcément aux mêmes
+        // fichiers une fois le contenu changé sous nos pieds : on préfère
+        // vider la sélection plutôt que la laisser pointer sur autre chose.
+        self.selected.clear();
+        self.range_anchor = None;
+    }
+
+    /// Vide la file d'événements du watcher et, une fois la rafale retombée
+    /// (`FS_WATCH_DEBOUNCE` écoulé depuis le premier événement non traité),
+    /// relit réellement le dossier. À appeler à chaque frame pour ce panneau.
+    fn poll_fs_changes(&mut self) {
+        let Some(rx) = &self.fs_events else { return };
+        // `try_recv` est non bloquant : safe à appeler à chaque frame.
+        let mut received = false;
+        while rx.try_recv().is_ok() {
+            received = true;
+        }
+        if received && self.pending_refresh_since.is_none() {
+            self.pending_refresh_since = Some(Instant::now());
+        }
+        if let Some(since) = self.pending_refresh_since {
+            if since.elapsed() >= FS_WATCH_DEBOUNCE {
+                self.refresh();
+                self.pending_refresh_since = None;
+            }
+        }
     }
 
     /// Les entrées (fichiers et dossiers confondus) actuellement sélectionnées.
@@ -102,14 +180,18 @@ mod tests {
             title: "test".into(),
             size_label: "--".into(),
             path: "/tmp".into(),
+            path_input: "/tmp".into(),
             entries: vec![
-                FileEntry { name: "docs".into(), size: Some(100), is_dir: true },
-                FileEntry { name: "readme.txt".into(), size: Some(20), is_dir: false },
-                FileEntry { name: "src".into(), size: Some(40), is_dir: true },
+                FileEntry { name: "docs".into(), size: Some(100), is_dir: true, modified: None },
+                FileEntry { name: "readme.txt".into(), size: Some(20), is_dir: false, modified: None },
+                FileEntry { name: "src".into(), size: Some(40), is_dir: true, modified: None },
             ],
             selected: HashSet::new(),
             range_anchor: None,
             active: false,
+            watcher: None,
+            fs_events: None,
+            pending_refresh_since: None,
         }
     }
 
@@ -142,7 +224,7 @@ mod tests {
     #[test]
     fn shift_click_selects_continuous_range_from_anchor() {
         let mut panel = sample_panel();
-        panel.entries.push(FileEntry { name: "z.txt".into(), size: Some(1), is_dir: false });
+        panel.entries.push(FileEntry { name: "z.txt".into(), size: Some(1), is_dir: false, modified: None });
 
         panel.range_anchor = Some(1);
         panel.select_range_to(3);
@@ -180,6 +262,29 @@ mod tests {
     }
 }
 
+/// Installe une surveillance non récursive de `path` (inotify/FSEvents/
+/// ReadDirectoryChangesW via `notify`, selon l'OS). `None` si `path` n'existe
+/// déjà plus ou n'est pas surveillable (permissions...) : le panneau reste
+/// alors utilisable, simplement sans actualisation automatique.
+fn watch_directory(path: &Path) -> (Option<RecommendedWatcher>, Option<mpsc::Receiver<()>>) {
+    let (tx, rx) = mpsc::channel();
+    let mut watcher = match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        if res.is_ok() {
+            // Le contenu exact de l'événement ne nous intéresse pas : seul
+            // le fait qu'un changement a eu lieu compte, pour déclencher une
+            // relecture (avec debounce) du dossier.
+            let _ = tx.send(());
+        }
+    }) {
+        Ok(watcher) => watcher,
+        Err(_) => return (None, None),
+    };
+    match watcher.watch(path, RecursiveMode::NonRecursive) {
+        Ok(()) => (Some(watcher), Some(rx)),
+        Err(_) => (None, None),
+    }
+}
+
 /// Lit le contenu d'un répertoire : dossiers d'abord, puis fichiers, triés par
 /// nom. Un répertoire illisible (permissions, périphérique absent...) donne
 /// simplement une liste vide plutôt que de planter.
@@ -191,8 +296,10 @@ fn read_directory(path: &Path) -> Vec<FileEntry> {
         for entry in read_dir.flatten() {
             let Ok(file_type) = entry.file_type() else { continue };
             let name = entry.file_name().to_string_lossy().into_owned();
-            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            let file_entry = FileEntry { name, size: Some(size), is_dir: file_type.is_dir() };
+            let metadata = entry.metadata().ok();
+            let size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
+            let modified = metadata.as_ref().and_then(|m| m.modified().ok());
+            let file_entry = FileEntry { name, size: Some(size), is_dir: file_type.is_dir(), modified };
             if file_type.is_dir() {
                 dirs.push(file_entry);
             } else {
@@ -206,10 +313,24 @@ fn read_directory(path: &Path) -> Vec<FileEntry> {
     dirs.into_iter().chain(files).collect()
 }
 
+/// Ce que l'utilisateur vient de faire dans ce panneau pendant la frame.
+#[derive(Default)]
+pub struct PanelResponse {
+    /// `true` si l'utilisateur vient de cliquer dans ce panneau (pour que
+    /// l'appelant le rende actif).
+    pub activated: bool,
+    /// `Some(chemin_saisi)` si l'utilisateur a validé (Entrée) un chemin dans
+    /// la barre au-dessus des boutons du bas qui ne mène à aucun dossier.
+    pub invalid_path: Option<String>,
+}
+
 /// Dessine un panneau fichiers (bandeau titre + liste), au style Directory Opus 4.
-/// Retourne `true` si l'utilisateur vient de cliquer dans ce panneau (pour que
-/// l'appelant le rende actif).
-pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> bool {
+pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
+    // Relit le dossier si le watcher a signalé un changement externe depuis
+    // la dernière frame (copie, suppression, édition d'un fichier...).
+    panel.poll_fs_changes();
+
+    let mut response = PanelResponse::default();
     let mut activated = false;
     let header_bg = if panel.active {
         theme::HEADER_ACTIVE_BG
@@ -295,19 +416,37 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> bool {
                     let rect = row_response.rect;
                     painter.rect_filled(rect, 0.0, row_bg);
 
+                    let font_id = egui::FontId::monospace(theme::LIST_TEXT_SIZE);
                     painter.text(
                         rect.left_top() + Vec2::new(4.0, theme::LIST_TEXT_TOP_PADDING),
                         egui::Align2::LEFT_TOP,
                         &entry.name,
-                        egui::FontId::monospace(theme::LIST_TEXT_SIZE),
+                        font_id.clone(),
                         fg,
                     );
-                    if let Some(size) = entry.size {
-                        painter.text(
+
+                    // La date, quand elle existe, occupe le tout dernier
+                    // emplacement de la ligne ; la taille vient se caler juste
+                    // avant, séparée d'elle par l'équivalent de deux
+                    // tabulations plutôt que collée dessus.
+                    let mut size_right_x = rect.right() - 4.0;
+                    if let Some(modified) = entry.modified {
+                        let date_rect = painter.text(
                             rect.right_top() + Vec2::new(-4.0, theme::LIST_TEXT_TOP_PADDING),
                             egui::Align2::RIGHT_TOP,
+                            format_modified(modified),
+                            font_id.clone(),
+                            fg,
+                        );
+                        let space_width = ui.ctx().fonts_mut(|f| f.glyph_width(&font_id, ' '));
+                        size_right_x = date_rect.left() - space_width * theme::LIST_DATE_GAP_CHARS;
+                    }
+                    if let Some(size) = entry.size {
+                        painter.text(
+                            egui::pos2(size_right_x, rect.top() + theme::LIST_TEXT_TOP_PADDING),
+                            egui::Align2::RIGHT_TOP,
                             size.to_string(),
-                            egui::FontId::monospace(theme::LIST_TEXT_SIZE),
+                            font_id,
                             fg,
                         );
                     }
@@ -362,10 +501,39 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> bool {
                 // path_frame.response.rect) n'entourerait alors que le texte
                 // au lieu de toute la largeur de la barre de chemin.
                 ui.set_min_width(ui.available_width());
-                ui.label(RichText::new(&panel.path).color(Color32::BLACK).size(theme::SMALL_TEXT_SIZE));
+                let path_response = ui.add(
+                    TextEdit::singleline(&mut panel.path_input)
+                        .frame(egui::Frame::NONE)
+                        .text_color(Color32::BLACK)
+                        .font(egui::FontId::monospace(theme::SMALL_TEXT_SIZE))
+                        .desired_width(f32::INFINITY),
+                );
+                if path_response.gained_focus() {
+                    activated = true;
+                }
+                // On consomme l'Entrée (pas seulement `key_pressed`), et
+                // seulement quand c'est bien ce champ qui vient de perdre le
+                // focus à cause d'elle : sinon le même appui est encore vu
+                // par le pop-up d'erreur qu'on vient d'ouvrir juste après
+                // (son raccourci "Entrée = valider", cf. `enter_pressed` dans
+                // popups.rs), qui se referme donc aussitôt avant même d'avoir
+                // pu s'afficher à l'écran.
+                let enter_pressed = path_response.lost_focus()
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                if enter_pressed {
+                    let typed = panel.path_input.trim().to_owned();
+                    let candidate = PathBuf::from(&typed);
+                    if candidate.is_dir() {
+                        panel.navigate_to(candidate);
+                    } else {
+                        response.invalid_path = Some(typed);
+                        panel.path_input = panel.path.clone();
+                    }
+                }
             });
         });
     theme::draw_bevel(&ui.painter().with_clip_rect(path_frame.response.rect), path_frame.response.rect, false);
 
-    activated
+    response.activated = activated;
+    response
 }

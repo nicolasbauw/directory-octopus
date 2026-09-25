@@ -59,6 +59,11 @@ pub const LIST_TEXT_SIZE: f32 = 11.0;
 pub const BUTTON_TEXT_TOP_PADDING: f32 = 4.0;
 pub const LIST_TEXT_TOP_PADDING: f32 = 2.0;
 
+/// Écart entre la taille et la date en fin de ligne de fichier, exprimé en
+/// largeurs de caractère (police à chasse fixe) : l'équivalent visuel de deux
+/// tabulations de 4 colonnes.
+pub const LIST_DATE_GAP_CHARS: f32 = 8.0;
+
 /// Largeur/hauteur logiques de référence (grille de dessin avant mise à l'échelle entière).
 pub fn logical_width() -> f32 {
     button_bar_width()

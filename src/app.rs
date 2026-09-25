@@ -587,18 +587,21 @@ impl eframe::App for DirectoryOctopusApp {
             .frame(egui::Frame::new().fill(theme::BG_GREY))
             .show(ui, |ui| {
                 ui.columns(2, |columns| {
-                    let left_clicked = show_panel(&mut columns[0], &mut self.left);
-                    let right_clicked = show_panel(&mut columns[1], &mut self.right);
+                    let left_response = show_panel(&mut columns[0], &mut self.left);
+                    let right_response = show_panel(&mut columns[1], &mut self.right);
                     // Sélectionner dans un panneau annule la sélection de l'autre :
                     // une seule sélection peut exister à la fois entre les deux volets.
-                    if left_clicked {
+                    if left_response.activated {
                         self.left.active = true;
                         self.right.active = false;
                         self.right.select_none();
-                    } else if right_clicked {
+                    } else if right_response.activated {
                         self.right.active = true;
                         self.left.active = false;
                         self.left.select_none();
+                    }
+                    if left_response.invalid_path.is_some() || right_response.invalid_path.is_some() {
+                        self.modal = Some(Modal::Error("Folder not found.".to_owned()));
                     }
                 });
             });
