@@ -64,6 +64,13 @@ pub const LIST_TEXT_TOP_PADDING: f32 = 2.0;
 /// tabulations de 4 colonnes.
 pub const LIST_DATE_GAP_CHARS: f32 = 8.0;
 
+/// Largeur réservée à la colonne taille, en largeurs de caractère : de quoi
+/// tenir le pire cas produit par `disk_info::human_size` ("1023.9T", 7
+/// caractères) sans jamais dépendre de la longueur réelle de la valeur
+/// affichée — sinon la colonne date qui la suit se décale d'une ligne à
+/// l'autre selon le nombre de chiffres de la taille.
+pub const LIST_SIZE_COLUMN_CHARS: f32 = 7.0;
+
 /// Largeur/hauteur logiques de référence (grille de dessin avant mise à l'échelle entière).
 pub fn logical_width() -> f32 {
     button_bar_width()

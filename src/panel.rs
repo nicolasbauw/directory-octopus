@@ -8,6 +8,7 @@ use chrono::{DateTime, Local};
 use egui::{Color32, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::disk_info;
 use crate::theme;
 
 /// Délai d'attente après le dernier événement filesystem reçu avant de
@@ -381,6 +382,7 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
     let visible_rows = (available_height / theme::LIST_ROW_HEIGHT).floor();
     let scroll_height = visible_rows * theme::LIST_ROW_HEIGHT;
     let mut navigate_into: Option<PathBuf> = None;
+    let mut navigate_to_parent = false;
     let list_frame = egui::Frame::new().fill(theme::BG_GREY).show(ui, |ui| {
         ui.set_min_size(Vec2::new(ui.available_width(), available_height));
         ScrollArea::vertical()
@@ -394,6 +396,31 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
                 // ci-dessus (qui suppose des lignes flush les unes aux
                 // autres, exactement LIST_ROW_HEIGHT chacune).
                 ui.spacing_mut().item_spacing.y = 0.0;
+
+                // "..", en tête de liste, pour remonter d'un cran — même
+                // effet qu'un clic sur "Parent" : navigation immédiate en un
+                // clic, pas d'entrée sélectionnable comme les autres lignes
+                // (elle ne fait pas partie de `panel.entries`).
+                if Path::new(&panel.path).parent().is_some() {
+                    let (row_response, painter) = ui.allocate_painter(
+                        Vec2::new(ui.available_width(), theme::LIST_ROW_HEIGHT),
+                        Sense::click(),
+                    );
+                    let rect = row_response.rect;
+                    painter.rect_filled(rect, 0.0, Color32::TRANSPARENT);
+                    painter.text(
+                        rect.left_top() + Vec2::new(4.0, theme::LIST_TEXT_TOP_PADDING),
+                        egui::Align2::LEFT_TOP,
+                        "..",
+                        egui::FontId::monospace(theme::LIST_TEXT_SIZE),
+                        theme::LIST_BLUE,
+                    );
+                    if row_response.clicked() {
+                        navigate_to_parent = true;
+                        activated = true;
+                    }
+                }
+
                 for idx in 0..panel.entries.len() {
                     let entry = &panel.entries[idx];
                     let is_dir = entry.is_dir;
@@ -425,27 +452,34 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
                         fg,
                     );
 
-                    // La date, quand elle existe, occupe le tout dernier
-                    // emplacement de la ligne ; la taille vient se caler juste
-                    // avant, séparée d'elle par l'équivalent de deux
-                    // tabulations plutôt que collée dessus.
-                    let mut size_right_x = rect.right() - 4.0;
-                    if let Some(modified) = entry.modified {
-                        let date_rect = painter.text(
-                            rect.right_top() + Vec2::new(-4.0, theme::LIST_TEXT_TOP_PADDING),
-                            egui::Align2::RIGHT_TOP,
-                            format_modified(modified),
-                            font_id.clone(),
-                            fg,
-                        );
-                        let space_width = ui.ctx().fonts_mut(|f| f.glyph_width(&font_id, ' '));
-                        size_right_x = date_rect.left() - space_width * theme::LIST_DATE_GAP_CHARS;
-                    }
+                    // La taille occupe le tout dernier emplacement de la
+                    // ligne, dans une colonne de largeur fixe (réservée pour
+                    // le pire cas de `human_size`, cf. LIST_SIZE_COLUMN_CHARS) ;
+                    // la date se cale juste avant cette colonne, séparée
+                    // d'elle par l'équivalent de deux tabulations. Les deux
+                    // positions sont donc fixes d'une ligne à l'autre, jamais
+                    // dépendantes de la longueur réelle du texte affiché —
+                    // sinon la colonne date se décale selon le nombre de
+                    // chiffres de la taille.
+                    let space_width = ui.ctx().fonts_mut(|f| f.glyph_width(&font_id, ' '));
+                    let size_right_x = rect.right() - 4.0;
+                    let date_right_x = size_right_x
+                        - space_width * theme::LIST_SIZE_COLUMN_CHARS
+                        - space_width * theme::LIST_DATE_GAP_CHARS;
                     if let Some(size) = entry.size {
                         painter.text(
                             egui::pos2(size_right_x, rect.top() + theme::LIST_TEXT_TOP_PADDING),
                             egui::Align2::RIGHT_TOP,
-                            size.to_string(),
+                            disk_info::human_size(size),
+                            font_id.clone(),
+                            fg,
+                        );
+                    }
+                    if let Some(modified) = entry.modified {
+                        painter.text(
+                            egui::pos2(date_right_x, rect.top() + theme::LIST_TEXT_TOP_PADDING),
+                            egui::Align2::RIGHT_TOP,
+                            format_modified(modified),
                             font_id,
                             fg,
                         );
@@ -483,6 +517,8 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
     });
     if let Some(target) = navigate_into {
         panel.navigate_to(target);
+    } else if navigate_to_parent {
+        panel.navigate_to_parent();
     }
     // Remarque : on n'ajoute pas de zone cliquable couvrant tout le fond du
     // panneau ici — elle recouvrirait les lignes de fichiers et intercepterait
