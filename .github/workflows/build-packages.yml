@@ -63,12 +63,26 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
-      # UPX : même compression que packaging/PKGBUILD*, pour un artefact
-      # cohérent avec le paquet Arch (voir Cargo.toml [profile.release]).
+      # UPX : upx-lx (https://github.com/nicolasbauw/upx-lx), fork d'UPX pour
+      # Linux ELF amd64 : compression multithread, sortie plus petite, même
+      # format (décompressable par l'UPX officiel). Binaire de la release,
+      # épinglé par son empreinte SHA-256 ; pour changer de version, reprendre
+      # l'empreinte dans le SHA256SUMS de la nouvelle release.
+      #
+      # --auto choisit --best jusqu'à 64 Mio, -9 au-delà : pour ce binaire,
+      # c'est --best, le même niveau que packaging/PKGBUILD* (qui garde
+      # --best : ils utilisent le `upx` de la machine de build, l'UPX
+      # officiel chez la plupart des utilisateurs, qui ne connaît pas --auto).
       - name: Compress with UPX
+        env:
+          UPXLX: 5.2.2-lx.1
+          UPXLX_SHA256: 85c3a37b9759c578a1591beebc82cb0aba55566eba20800f7c380d4e2fcf61f4
         run: |
-          sudo apt-get install -y upx-ucl
-          upx --best target/release/directory_octopus
+          f=upx-lx-$UPXLX-amd64_linux
+          curl -fsSLO https://github.com/nicolasbauw/upx-lx/releases/download/upx-lx-$UPXLX/$f.tar.xz
+          echo "$UPXLX_SHA256  $f.tar.xz" | sha256sum -c
+          tar -xJf $f.tar.xz
+          ./$f/upx --auto target/release/directory_octopus
 
       # linuxdeploy assemble l'AppDir (résolution des bibliothèques
       # partagées restantes, génération de l'AppRun) puis produit l'AppImage.
