@@ -111,11 +111,16 @@ impl PanelState {
     /// répertoire ni retoucher le watcher — utilisé quand celui-ci signale un
     /// changement externe (cf. `poll_fs_changes`).
     fn refresh(&mut self) {
+        let selected_names: HashSet<String> = self.selected_entries().map(|e| e.name.clone()).collect();
         self.entries = read_directory(Path::new(&self.path));
-        // Les index sélectionnés ne correspondent plus forcément aux mêmes
-        // fichiers une fois le contenu changé sous nos pieds : on préfère
-        // vider la sélection plutôt que la laisser pointer sur autre chose.
-        self.selected.clear();
+        // Les index peuvent avoir bougé : on retrouve la sélection par nom.
+        self.selected = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| selected_names.contains(&e.name))
+            .map(|(i, _)| i)
+            .collect();
         self.range_anchor = None;
     }
 
@@ -270,7 +275,10 @@ mod tests {
 fn watch_directory(path: &Path) -> (Option<RecommendedWatcher>, Option<mpsc::Receiver<()>>) {
     let (tx, rx) = mpsc::channel();
     let mut watcher = match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if res.is_ok() {
+        // Les événements `Access` (ouverture/lecture/fermeture du dossier) ne
+        // changent rien au contenu — et notre propre relecture en génère,
+        // d'où une boucle de rafraîchissements qui vidait la sélection.
+        if matches!(&res, Ok(event) if !event.kind.is_access()) {
             // Le contenu exact de l'événement ne nous intéresse pas : seul
             // le fait qu'un changement a eu lieu compte, pour déclencher une
             // relecture (avec debounce) du dossier.
