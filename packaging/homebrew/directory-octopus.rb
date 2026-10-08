@@ -9,9 +9,9 @@ class DirectoryOctopus < Formula
   # plus construit "from source" en CI depuis ce tarball : plus personne
   # d'autre que l'auteur ne peut télécharger le tarball source d'un dépôt
   # privé.
-  url "https://theorangenerd.ovh/doctopus/directory-octopus-1.0.0-macos-arm64.tar.gz"
-  version "1.0.0"
-  sha256 "c9e4c2bea3e9b9dea82929d1a2b803777b7ae406babc199c0495c15359a51fce"
+  url "https://theorangenerd.ovh/doctopus/directory-octopus-1.1.1-macos-arm64.tar.gz"
+  version "1.1.1"
+  sha256 "fe863a5eb3de74629e114e495412019fe8d184b32531d71f43e152eecb31d6ae"
   license "MIT OR Apache-2.0"
 
   def install
