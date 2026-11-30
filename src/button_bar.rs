@@ -134,7 +134,7 @@ impl ButtonBarConfig {
                     None,
                     None,
                     None,
-                    Some(b("Quit", Red, "quit")),
+                    Some(b("Quit", Blue, "quit")),
                 ],
             ],
         }

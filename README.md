@@ -6,6 +6,15 @@ a bitmap Topaz font and Workbench-style 3D bevels.
 
 *(F1/F2/F3 switch between zoom levels.)*
 
+## Features
+
+- Two panes with independent navigation, copy/move/rename/delete, find, grep, hex viewer and a configurable button grid.
+- Keyboard: ↑/↓ move the selection, Enter opens the folder or runs the file, Backspace goes up. Double-click does the same; `..` needs a double-click.
+- Browse CD images like folders: `.iso` (including raw 2352-byte images), `.bin`/`.cue` and `.img`, ISO 9660 with Joliet names. Nothing is extracted until you open a file.
+- Double-click an archive (zip, rar, arj, 7z, lha, cab, tar...) to unpack it into a temporary folder and browse it; `..` returns to where it was.
+- Extraction runs in the background with a progress bar and can be cancelled. Archives need `7z` (`unrar` / `arj` as fallbacks).
+- Running a file from an image extracts its folder to `/tmp` first. The **Clean Tmp** button deletes only what Directory Octopus put there.
+
 ## Building
 
 ```sh

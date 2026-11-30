@@ -307,6 +307,40 @@ impl DirectoryOctopusApp {
         }
     }
 
+    /// Navigation au clavier dans le volet actif : ↑/↓ changent la sélection,
+    /// Entrée ouvre le dossier ou lance le fichier, Retour arrière remonte.
+    fn handle_keyboard(&mut self, ctx: &egui::Context) {
+        // Pas de raccourcis quand un pop-up, une extraction ou un champ de
+        // saisie (barre de chemin...) a la main.
+        if self.modal.is_some() || self.job.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let (up, down, enter, back) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::ArrowDown),
+                i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::Backspace),
+            )
+        });
+        let for_left = self.left.active;
+        let panel = self.panel_mut(for_left);
+        if up {
+            panel.move_selection(-1);
+        } else if down {
+            panel.move_selection(1);
+        } else if back {
+            panel.navigate_to_parent();
+        } else if enter {
+            let target = panel.selected_entries().next().map(|e| (PathBuf::from(&panel.path).join(&e.name), e.is_dir));
+            match target {
+                Some((dir, true)) => panel.navigate_to(dir),
+                Some((file, false)) => self.job = Some(archive::start_open(file, for_left, ctx.clone())),
+                None => {}
+            }
+        }
+    }
+
     fn handle_action(&mut self, action: &str, ctx: &egui::Context) {
         if let Some(target) = action.strip_prefix("goto:") {
             self.active_panel_mut().navigate_to(PathBuf::from(target));
@@ -576,6 +610,7 @@ impl eframe::App for DirectoryOctopusApp {
                 self.zoom = zoom;
             }
         }
+        self.handle_keyboard(&ctx);
         if (ctx.pixels_per_point() - self.zoom).abs() > f32::EPSILON {
             ctx.set_pixels_per_point(self.zoom);
         }

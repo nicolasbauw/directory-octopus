@@ -54,6 +54,8 @@ pub struct PanelState {
     /// Point de départ d'une future sélection par plage (Maj+clic) : le
     /// dernier élément cliqué en clic simple ou Ctrl+clic.
     pub range_anchor: Option<usize>,
+    /// Demande de faire défiler la liste jusqu'à l'élément sélectionné (clavier).
+    pub scroll_to_selected: bool,
     pub active: bool,
     /// Surveillance du dossier affiché (inotify/FSEvents/ReadDirectoryChangesW
     /// selon l'OS, via `notify`). Doit rester en vie tant qu'on veut recevoir
@@ -78,6 +80,7 @@ impl PanelState {
             entries: Vec::new(),
             selected: HashSet::new(),
             range_anchor: None,
+            scroll_to_selected: false,
             active: false,
             watcher: None,
             fs_events: None,
@@ -149,6 +152,25 @@ impl PanelState {
     /// Les entrées (fichiers et dossiers confondus) actuellement sélectionnées.
     pub fn selected_entries(&self) -> impl Iterator<Item = &FileEntry> {
         self.selected.iter().filter_map(|&idx| self.entries.get(idx))
+    }
+
+    /// Déplace la sélection de `delta` lignes (flèches haut/bas) : un seul
+    /// élément sélectionné, borné aux extrémités de la liste.
+    pub fn move_selection(&mut self, delta: isize) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let last = self.entries.len() as isize - 1;
+        let current = self.range_anchor.filter(|i| self.selected.contains(i)).or_else(|| self.selected.iter().min().copied());
+        let next = match current {
+            Some(i) => (i as isize + delta).clamp(0, last) as usize,
+            None if delta > 0 => 0,
+            None => last as usize,
+        };
+        self.selected.clear();
+        self.selected.insert(next);
+        self.range_anchor = Some(next);
+        self.scroll_to_selected = true;
     }
 
     pub fn select_all(&mut self) {
@@ -505,6 +527,10 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
                         );
                     }
 
+                    if is_selected && panel.scroll_to_selected {
+                        row_response.scroll_to_me(None);
+                        panel.scroll_to_selected = false;
+                    }
                     if row_response.clicked() {
                         let (ctrl_held, shift_held) =
                             ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));

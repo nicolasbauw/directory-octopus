@@ -31,6 +31,9 @@ pub fn is_extractable(path: &Path) -> bool {
     EXTRACTABLE.contains(&ext_of(path).as_str())
 }
 
+/// bare86 n'existe que pour Linux x86-64.
+const HOST_CAN_RUN_DOS: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+
 #[derive(PartialEq, Debug)]
 pub enum ProgramKind {
     /// Programme DOS ou Windows : à lancer avec bare86.
@@ -45,7 +48,7 @@ pub enum ProgramKind {
 pub fn classify_program(head: &[u8], path: &Path) -> ProgramKind {
     if head.starts_with(b"\x7fELF") || head.starts_with(b"#!") {
         ProgramKind::Native
-    } else if head.starts_with(b"MZ") || matches!(ext_of(path).as_str(), "com" | "bat") {
+    } else if HOST_CAN_RUN_DOS && (head.starts_with(b"MZ") || matches!(ext_of(path).as_str(), "com" | "bat")) {
         ProgramKind::Dos
     } else {
         ProgramKind::Other
@@ -305,6 +308,9 @@ fn bare86_binary() -> PathBuf {
 pub fn run_with_bare86(program: &Path, args: &[&str]) -> Result<(), String> {
     let dir = program.parent().unwrap_or(Path::new("."));
     let bin = bare86_binary();
+    if !bin.is_file() {
+        return Err("Cannot execute DOS/Windows programs, please install bare86".to_owned());
+    }
     // Les fichiers extraits d'une ISO sont souvent en lecture seule.
     Command::new(&bin)
         .arg("--window")
