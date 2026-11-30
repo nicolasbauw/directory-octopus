@@ -323,6 +323,14 @@ impl DirectoryOctopusApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title("Directory Octopus".to_owned()));
             return;
         }
+        let (home, end, pg_up, pg_down) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::Home),
+                i.key_pressed(egui::Key::End),
+                i.key_pressed(egui::Key::PageUp),
+                i.key_pressed(egui::Key::PageDown),
+            )
+        });
         let (up, down, enter, back) = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::ArrowUp),
@@ -333,7 +341,15 @@ impl DirectoryOctopusApp {
         });
         let for_left = self.left.active;
         let panel = self.panel_mut(for_left);
-        if up {
+        if home {
+            panel.select_first();
+        } else if end {
+            panel.select_last();
+        } else if pg_up {
+            panel.jump_selection(-10);
+        } else if pg_down {
+            panel.jump_selection(10);
+        } else if up {
             panel.move_selection(-1);
         } else if down {
             panel.move_selection(1);

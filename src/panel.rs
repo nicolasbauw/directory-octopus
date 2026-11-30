@@ -200,6 +200,51 @@ impl PanelState {
         self.scroll_to_selected = true;
     }
 
+    fn select_index(&mut self, idx: usize) {
+        self.parent_selected = false;
+        self.selected.clear();
+        self.selected.insert(idx);
+        self.range_anchor = Some(idx);
+        self.scroll_to_selected = true;
+    }
+
+    /// Saute de `delta` lignes (PgUp/PgDn), borné à la première et à la
+    /// dernière entrée ; depuis « .. » (position -1), PgDn de 10 arrive à
+    /// l'entrée 9.
+    pub fn jump_selection(&mut self, delta: isize) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let pos = if self.parent_selected {
+            -1
+        } else {
+            self.selected.iter().min().map_or(-1, |&i| i as isize)
+        };
+        if pos < 0 && delta < 0 {
+            return;
+        }
+        self.select_index((pos + delta).clamp(0, self.entries.len() as isize - 1) as usize);
+    }
+
+    /// Home : retour au « .. » (ou à la première entrée à la racine).
+    pub fn select_first(&mut self) {
+        if self.has_parent() {
+            self.selected.clear();
+            self.range_anchor = None;
+            self.parent_selected = true;
+            self.scroll_to_selected = true;
+        } else if !self.entries.is_empty() {
+            self.select_index(0);
+        }
+    }
+
+    /// End : dernière entrée.
+    pub fn select_last(&mut self) {
+        if let Some(last) = self.entries.len().checked_sub(1) {
+            self.select_index(last);
+        }
+    }
+
     pub fn select_all(&mut self) {
         self.parent_selected = false;
         self.selected = (0..self.entries.len()).collect();
@@ -363,6 +408,26 @@ mod tests {
         assert!(panel.parent_selected && panel.selected.is_empty());
         panel.move_selection(1);
         assert!(!panel.parent_selected && panel.selected.len() == 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn home_end_and_page_jumps() {
+        let root = std::env::temp_dir().join(format!("do-jump-test-{}", std::process::id()));
+        for i in 0..25 {
+            std::fs::create_dir_all(root.join(format!("d{i:02}"))).unwrap();
+        }
+        let mut panel = PanelState::at_path("test", root.clone());
+        panel.select_last();
+        assert_eq!(panel.selected.iter().copied().collect::<Vec<_>>(), [24]);
+        panel.jump_selection(-10);
+        assert!(panel.selected.contains(&14));
+        panel.select_first();
+        assert!(panel.parent_selected && panel.selected.is_empty());
+        panel.jump_selection(10);
+        assert!(panel.selected.contains(&9));
+        panel.jump_selection(100);
+        assert!(panel.selected.contains(&24));
         let _ = std::fs::remove_dir_all(&root);
     }
 
