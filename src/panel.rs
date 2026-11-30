@@ -219,6 +219,7 @@ mod tests {
             ],
             selected: HashSet::new(),
             range_anchor: None,
+            scroll_to_selected: false,
             active: false,
             watcher: None,
             fs_events: None,
