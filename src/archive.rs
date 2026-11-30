@@ -21,7 +21,6 @@ use crate::panel::FileEntry;
 const MAX_RECURSIVE_EXTRACT: u64 = 300 * 1024 * 1024;
 
 const EXTRACTABLE: &[&str] = &["zip", "rar", "arj", "7z", "lha", "lzh", "zoo", "arc", "cab", "tar", "gz", "tgz", "bz2", "xz"];
-const RUNNABLE: &[&str] = &["exe", "com", "bat"];
 
 fn ext_of(path: &Path) -> String {
     path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase()
@@ -32,8 +31,52 @@ pub fn is_extractable(path: &Path) -> bool {
     EXTRACTABLE.contains(&ext_of(path).as_str())
 }
 
-pub fn is_runnable(path: &Path) -> bool {
-    RUNNABLE.contains(&ext_of(path).as_str())
+#[derive(PartialEq, Debug)]
+pub enum ProgramKind {
+    /// Programme DOS ou Windows : à lancer avec bare86.
+    Dos,
+    /// Exécutable Linux (ELF) ou script à `#!` : lancement standard.
+    Native,
+    Other,
+}
+
+/// Type de programme d'après les premiers octets (et l'extension DOS en
+/// dernier recours : `.com` n'a pas de signature, `.bat` est du texte).
+pub fn classify_program(head: &[u8], path: &Path) -> ProgramKind {
+    if head.starts_with(b"\x7fELF") || head.starts_with(b"#!") {
+        ProgramKind::Native
+    } else if head.starts_with(b"MZ") || matches!(ext_of(path).as_str(), "com" | "bat") {
+        ProgramKind::Dos
+    } else {
+        ProgramKind::Other
+    }
+}
+
+pub fn head_of(path: &Path) -> Vec<u8> {
+    use std::io::Read;
+    let mut buf = vec![0u8; 4];
+    let n = std::fs::File::open(path).and_then(|mut f| f.read(&mut buf)).unwrap_or(0);
+    buf.truncate(n);
+    buf
+}
+
+/// Lance un exécutable Linux (détaché), en le rendant exécutable au besoin.
+pub fn run_native(program: &Path, args: &[&str]) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(program) {
+        let mut perm = meta.permissions();
+        if perm.mode() & 0o111 == 0 {
+            perm.set_mode(perm.mode() | 0o755);
+            let _ = std::fs::set_permissions(program, perm);
+        }
+    }
+    Command::new(program)
+        .args(args)
+        .current_dir(program.parent().unwrap_or(Path::new(".")))
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Impossible de lancer {} :\n{e}", program.display()))
 }
 
 /// Dossiers temporaires créés par extraction d'une archive : racine → dossier
@@ -259,13 +302,14 @@ fn bare86_binary() -> PathBuf {
 }
 
 /// Lance un programme DOS/Win32 avec bare86 (fenêtre SDL, détaché).
-pub fn run_with_bare86(program: &Path) -> Result<(), String> {
+pub fn run_with_bare86(program: &Path, args: &[&str]) -> Result<(), String> {
     let dir = program.parent().unwrap_or(Path::new("."));
     let bin = bare86_binary();
     // Les fichiers extraits d'une ISO sont souvent en lecture seule.
     Command::new(&bin)
         .arg("--window")
         .arg(program.file_name().unwrap_or_default())
+        .args(args)
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
         .spawn()
@@ -291,7 +335,11 @@ pub fn open_file(path: &Path, progress: &Progress) -> OpenOutcome {
         return OpenOutcome::Navigate(path.to_path_buf());
     }
     let real = if let Some((image, inner)) = split_image_path(path) {
-        match extract_from_image(&image, &inner, is_runnable(path), progress) {
+        // Un programme (DOS/Win32 ou Linux) a souvent besoin des fichiers voisins.
+        let with_siblings = iso::image_for(&image)
+            .and_then(|img| img.find(&inner).map(|r| img.peek(&r, 4)))
+            .is_some_and(|head| classify_program(&head, path) != ProgramKind::Other);
+        match extract_from_image(&image, &inner, with_siblings, progress) {
             Ok(p) => p,
             Err(e) if e == iso::CANCELLED => return OpenOutcome::Done,
             Err(e) => return OpenOutcome::Error(e),
@@ -307,11 +355,20 @@ pub fn open_file(path: &Path, progress: &Progress) -> OpenOutcome {
             Err(e) => OpenOutcome::Error(e),
         };
     }
-    if is_runnable(&real) {
-        return match run_with_bare86(&real) {
-            Ok(()) => OpenOutcome::Done,
-            Err(e) => OpenOutcome::Error(e),
-        };
+    match classify_program(&head_of(&real), &real) {
+        ProgramKind::Dos => {
+            return match run_with_bare86(&real, &[]) {
+                Ok(()) => OpenOutcome::Done,
+                Err(e) => OpenOutcome::Error(e),
+            };
+        }
+        ProgramKind::Native => {
+            return match run_native(&real, &[]) {
+                Ok(()) => OpenOutcome::Done,
+                Err(e) => OpenOutcome::Error(e),
+            };
+        }
+        ProgramKind::Other => {}
     }
     match open::that(&real) {
         Ok(()) => OpenOutcome::Done,
@@ -357,8 +414,15 @@ mod tests {
     #[test]
     fn classifies_extensions() {
         assert!(is_extractable(Path::new("demo.ARJ")));
-        assert!(is_runnable(Path::new("X.EXE")));
-        assert!(!is_runnable(Path::new("x.txt")));
+    }
+
+    #[test]
+    fn classifies_programs() {
+        assert_eq!(classify_program(b"MZ\x90\0", Path::new("a.exe")), ProgramKind::Dos);
+        assert_eq!(classify_program(b"\x7fELF", Path::new("a.exe")), ProgramKind::Native);
+        assert_eq!(classify_program(b"\x7fELF", Path::new("prog")), ProgramKind::Native);
+        assert_eq!(classify_program(b"abcd", Path::new("A.COM")), ProgramKind::Dos);
+        assert_eq!(classify_program(b"abcd", Path::new("notes.txt")), ProgramKind::Other);
     }
 
     #[test]

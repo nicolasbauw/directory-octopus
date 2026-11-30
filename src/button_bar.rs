@@ -125,7 +125,7 @@ impl ButtonBarConfig {
                     None,
                     None,
                     None,
-                    None,
+                    Some(b("About", Blue, "about")),
                 ],
                 vec![
                     None,
@@ -134,7 +134,7 @@ impl ButtonBarConfig {
                     None,
                     None,
                     None,
-                    Some(b("About", Blue, "about")),
+                    Some(b("Quit", Red, "quit")),
                 ],
             ],
         }

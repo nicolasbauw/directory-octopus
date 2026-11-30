@@ -461,6 +461,7 @@ impl DirectoryOctopusApp {
                 }
             }
             "about" => self.modal = Some(Modal::About),
+            "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             "upx" => {
                 let panel = self.active_panel();
                 let dir = PathBuf::from(&panel.path);
@@ -735,6 +736,11 @@ impl eframe::App for DirectoryOctopusApp {
                     };
                 }
                 ModalAction::RunProgram { path, args } => {
+                    // Programme DOS/Windows : bare86 ; le reste, lancement standard.
+                    if archive::classify_program(&archive::head_of(&path), &path) == archive::ProgramKind::Dos {
+                        let args: Vec<&str> = args.split_whitespace().collect();
+                        self.modal = archive::run_with_bare86(&path, &args).err().map(Modal::Error);
+                    } else {
                     let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
                     let mut command = std::process::Command::new(&path);
                     command.args(args.split_whitespace()).current_dir(&dir);
@@ -769,6 +775,7 @@ impl eframe::App for DirectoryOctopusApp {
                         }
                         Err(err) => Some(Modal::Error(format!("Could not run {label}:\n{err}"))),
                     };
+                    }
                 }
                 ModalAction::ApplyPermissions(state) => {
                     let mut errors = Vec::new();

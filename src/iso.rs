@@ -219,6 +219,15 @@ impl Image {
         v
     }
 
+    /// Premiers octets (au plus `n`) d'un fichier de l'image.
+    pub fn peek(&self, rec: &Rec, n: usize) -> Vec<u8> {
+        let mut buf = vec![0u8; n.min(rec.size as usize)];
+        if self.read_at(rec.lba as u64 * 2048, &mut buf).is_err() {
+            buf.clear();
+        }
+        buf
+    }
+
     /// Taille cumulée des fichiers sous `rec` (sous-dossiers compris).
     pub fn tree_size(&self, rec: &Rec) -> u64 {
         if !rec.is_dir {

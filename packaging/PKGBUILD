@@ -1,6 +1,6 @@
 # Maintainer: Nicolas BAUW <bauw.nicolas@gmail.com>
 pkgname=directory-octopus
-pkgver=1.1.1
+pkgver=1.2.0
 pkgrel=1
 pkgdesc="Retro-inspired dual-pane file manager"
 arch=('x86_64')
