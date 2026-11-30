@@ -311,6 +311,9 @@ mod tests {
         let mut panel = PanelState::at_path("test", root.join("bbb/inner"));
         panel.navigate_to_parent();
         let selected: Vec<_> = panel.selected_entries().map(|e| e.name.clone()).collect();
+        assert_eq!(selected, ["inner"]);
+        panel.navigate_to_parent();
+        let selected: Vec<_> = panel.selected_entries().map(|e| e.name.clone()).collect();
         assert_eq!(selected, ["bbb"]);
         let _ = std::fs::remove_dir_all(&root);
     }
