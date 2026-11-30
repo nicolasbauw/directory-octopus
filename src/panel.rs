@@ -56,6 +56,9 @@ pub struct PanelState {
     pub range_anchor: Option<usize>,
     /// Demande de faire défiler la liste jusqu'à l'élément sélectionné (clavier).
     pub scroll_to_selected: bool,
+    /// Après un changement de dossier : repartir du haut de la liste (sinon
+    /// egui garde le décalage de défilement du dossier précédent).
+    pub reset_scroll: bool,
     /// Le curseur est sur la ligne « .. » (qui ne fait pas partie de `entries`).
     pub parent_selected: bool,
     pub active: bool,
@@ -83,6 +86,7 @@ impl PanelState {
             selected: HashSet::new(),
             range_anchor: None,
             scroll_to_selected: false,
+            reset_scroll: false,
             parent_selected: false,
             active: false,
             watcher: None,
@@ -106,6 +110,7 @@ impl PanelState {
         self.entries = read_directory(&path);
         self.selected.clear();
         self.parent_selected = false;
+        self.reset_scroll = true;
         self.range_anchor = None;
         self.pending_refresh_since = None;
         // Remplacer `self.watcher` fait tomber l'ancien : sa surveillance de
@@ -316,6 +321,7 @@ mod tests {
             selected: HashSet::new(),
             range_anchor: None,
             scroll_to_selected: false,
+            reset_scroll: false,
             parent_selected: false,
             active: false,
             watcher: None,
@@ -571,8 +577,11 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
     let mut open_file: Option<PathBuf> = None;
     let list_frame = egui::Frame::new().fill(theme::BG_GREY).show(ui, |ui| {
         ui.set_min_size(Vec2::new(ui.available_width(), available_height));
-        ScrollArea::vertical()
-            .id_salt(panel.id)
+        let mut scroll_area = ScrollArea::vertical().id_salt(panel.id);
+        if std::mem::take(&mut panel.reset_scroll) {
+            scroll_area = scroll_area.vertical_scroll_offset(0.0);
+        }
+        scroll_area
             .max_height(scroll_height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
