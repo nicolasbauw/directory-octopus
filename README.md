@@ -13,6 +13,7 @@ a bitmap Topaz font and Workbench-style 3D bevels.
 - Browse CD images like folders: `.iso` (including raw 2352-byte images), `.bin`/`.cue` and `.img`, ISO 9660 with Joliet names. Nothing is extracted until you open a file.
 - Double-click an archive (zip, rar, arj, 7z, lha, cab, tar...) to unpack it into a temporary folder and browse it; `..` returns to where it was.
 - Extraction runs in the background with a progress bar and can be cancelled. Archives need `7z` (`unrar` / `arj` as fallbacks).
+- **Image viewer** (red button, bottom right): the left pane keeps navigating while the right pane shows a thumbnail grid of the folder, or the image under the cursor (png, jpg, gif, bmp, webp, tiff). Click a thumbnail to open it, click the image to go back, Esc to leave.
 - Running a file from an image extracts its folder to `/tmp` first. The **Clean Tmp** button deletes only what Directory Octopus put there.
 
 ## Building
