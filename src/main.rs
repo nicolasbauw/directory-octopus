@@ -5,6 +5,7 @@ mod config;
 mod disk_info;
 mod file_ops;
 mod grep;
+mod iso;
 mod panel;
 mod popups;
 mod search;

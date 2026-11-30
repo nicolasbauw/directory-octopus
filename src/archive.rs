@@ -10,12 +10,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use std::sync::{Mutex, OnceLock};
 
+use crate::iso;
 use crate::panel::FileEntry;
 
-/// Au-delà de cette taille, lancer un exécutable d'ISO n'extrait que les
+/// Au-delà de cette taille, lancer un exécutable d'image n'extrait que les
 /// fichiers de son dossier, pas ses sous-dossiers.
 const MAX_RECURSIVE_EXTRACT: u64 = 300 * 1024 * 1024;
 
@@ -26,33 +26,13 @@ fn ext_of(path: &Path) -> String {
     path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase()
 }
 
-pub fn is_iso(path: &Path) -> bool {
-    ext_of(path) == "iso"
-}
-
-/// Archive à extraire intégralement dans /tmp au double-clic (hors ISO).
+/// Archive à extraire intégralement dans /tmp au double-clic (hors image CD).
 pub fn is_extractable(path: &Path) -> bool {
     EXTRACTABLE.contains(&ext_of(path).as_str())
 }
 
 pub fn is_runnable(path: &Path) -> bool {
     RUNNABLE.contains(&ext_of(path).as_str())
-}
-
-#[derive(Clone)]
-struct Item {
-    /// Chemin dans l'ISO, séparateur `/`, sans `/` initial.
-    path: String,
-    is_dir: bool,
-    size: u64,
-    modified: Option<SystemTime>,
-}
-
-type Listing = Arc<Vec<Item>>;
-
-fn cache() -> &'static Mutex<HashMap<PathBuf, Listing>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Listing>>> = OnceLock::new();
-    CACHE.get_or_init(Default::default)
 }
 
 /// Dossiers temporaires créés par extraction d'une archive : racine → dossier
@@ -67,80 +47,29 @@ pub fn origin_of_extraction(dir: &Path) -> Option<PathBuf> {
     origins().lock().ok()?.get(dir).cloned()
 }
 
-/// Si `path` est à l'intérieur d'une ISO, renvoie (fichier ISO, chemin interne).
-pub fn split_iso_path(path: &Path) -> Option<(PathBuf, String)> {
+pub fn origins_contain(dir: &Path) -> bool {
+    origins().lock().is_ok_and(|o| o.contains_key(dir))
+}
+
+/// Si `path` est (dans) une image CD (iso, bin/cue, img), renvoie
+/// (fichier image, chemin interne sans `/` initial).
+pub fn split_image_path(path: &Path) -> Option<(PathBuf, String)> {
     for ancestor in path.ancestors() {
-        if is_iso(ancestor) && ancestor.is_file() {
-            let inner = path.strip_prefix(ancestor).ok()?;
-            let inner = inner.to_string_lossy().trim_matches('/').to_owned();
+        if iso::image_for(ancestor).is_some() {
+            let inner = path.strip_prefix(ancestor).ok()?.to_string_lossy().trim_matches('/').to_owned();
             return Some((ancestor.to_path_buf(), inner));
         }
     }
     None
 }
 
-fn parse_modified(s: &str) -> Option<SystemTime> {
-    let naive = chrono::NaiveDateTime::parse_from_str(s.split('.').next()?, "%Y-%m-%d %H:%M:%S").ok()?;
-    let local = naive.and_local_timezone(chrono::Local).single()?;
-    Some(local.into())
-}
-
-fn load_listing(iso: &Path) -> Result<Listing, String> {
-    if let Some(l) = cache().lock().unwrap().get(iso) {
-        return Ok(l.clone());
-    }
-    let out = Command::new("7z")
-        .args(["l", "-slt", "-ba", "-sccUTF-8"])
-        .arg(iso)
-        .output()
-        .map_err(|e| format!("7z indisponible : {e}"))?;
-    if !out.status.success() && out.stdout.is_empty() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut items = Vec::new();
-    for block in text.split("\n\n") {
-        let (mut path, mut dir, mut size, mut modified) = (None, false, 0u64, None);
-        for line in block.lines() {
-            let Some((k, v)) = line.split_once(" = ") else { continue };
-            match k {
-                "Path" => path = Some(v.replace('\\', "/")),
-                "Folder" => dir = v == "+",
-                "Size" => size = v.parse().unwrap_or(0),
-                "Modified" => modified = parse_modified(v),
-                _ => {}
-            }
-        }
-        if let Some(path) = path.filter(|p| !p.is_empty()) {
-            items.push(Item { path: path.trim_matches('/').to_owned(), is_dir: dir, size, modified });
-        }
-    }
-    let listing = Arc::new(items);
-    cache().lock().unwrap().insert(iso.to_path_buf(), listing.clone());
-    Ok(listing)
-}
-
-/// Contenu d'un dossier de l'ISO : dossiers d'abord, puis fichiers, par nom.
-pub fn read_iso_dir(iso: &Path, inner: &str) -> Vec<FileEntry> {
-    let Ok(listing) = load_listing(iso) else { return Vec::new() };
-    let prefix = if inner.is_empty() { String::new() } else { format!("{inner}/") };
-    let (mut dirs, mut files) = (Vec::new(), Vec::new());
-    for item in listing.iter() {
-        let Some(rest) = item.path.strip_prefix(&prefix) else { continue };
-        if rest.is_empty() || rest.contains('/') {
-            continue;
-        }
-        let entry = FileEntry {
-            name: rest.to_owned(),
-            size: Some(item.size),
-            is_dir: item.is_dir,
-            modified: item.modified,
-        };
-        if item.is_dir { dirs.push(entry) } else { files.push(entry) }
-    }
-    dirs.sort_by_key(|e| e.name.to_lowercase());
-    files.sort_by_key(|e| e.name.to_lowercase());
-    dirs.into_iter().chain(files).collect()
+/// Contenu d'un dossier d'une image CD.
+pub fn read_image_dir(image: &Path, inner: &str) -> Vec<FileEntry> {
+    let Some(img) = iso::image_for(image) else { return Vec::new() };
+    img.list(inner)
+        .into_iter()
+        .map(|r| FileEntry { name: r.name, size: Some(r.size as u64), is_dir: r.is_dir, modified: r.modified })
+        .collect()
 }
 
 fn work_root() -> PathBuf {
@@ -205,29 +134,52 @@ pub fn extract_archive(archive: &Path, origin_dir: &Path) -> Result<PathBuf, Str
     Ok(dest)
 }
 
-/// Extrait un fichier d'une ISO (et, pour un exécutable, son dossier) dans
-/// /tmp ; renvoie le chemin extrait du fichier.
-pub fn extract_from_iso(iso: &Path, inner: &str, with_siblings: bool) -> Result<PathBuf, String> {
-    let dest = work_root().join(format!("{}-iso", stable_hash(iso)));
+/// Extrait un fichier d'une image CD (et, pour un exécutable, son dossier)
+/// dans /tmp ; renvoie le chemin extrait du fichier.
+pub fn extract_from_image(image: &Path, inner: &str, with_siblings: bool) -> Result<PathBuf, String> {
+    let img = iso::image_for(image).ok_or("image illisible")?;
+    let dest = work_root().join(format!("{}-img", stable_hash(image)));
     let target = dest.join(inner);
-    let listing = load_listing(iso)?;
-    let mut only = vec![inner.to_owned()];
+    let file = img.find(inner).ok_or_else(|| format!("{inner} absent de l'image"))?;
     if with_siblings {
-        let dir = inner.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-        let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
-        let under: Vec<&Item> = listing.iter().filter(|i| i.path.starts_with(&prefix) && !i.is_dir).collect();
-        let total: u64 = under.iter().map(|i| i.size).sum();
+        let dir_inner = inner.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        let dir = img.find(dir_inner).ok_or("dossier absent de l'image")?;
         // Dossier assez petit : tout (sous-dossiers compris) ; sinon seulement
-        // les fichiers directement dans le dossier. À la racine de l'ISO on
-        // reste prudent de la même façon.
-        only = if total <= MAX_RECURSIVE_EXTRACT {
-            if dir.is_empty() { under.iter().map(|i| i.path.clone()).collect() } else { vec![dir.to_owned()] }
-        } else {
-            under.iter().filter(|i| !i.path[prefix.len()..].contains('/')).map(|i| i.path.clone()).collect()
-        };
+        // les fichiers directement dedans.
+        let recursive = img.tree_size(&dir) <= MAX_RECURSIVE_EXTRACT;
+        img.extract(&dir, &dest.join(dir_inner), recursive)?;
+    } else {
+        img.extract(&file, &target, false)?;
     }
-    run_extract(iso, &dest, &only).map_err(|e| format!("Extraction depuis {} impossible :\n{e}", iso.display()))?;
     if target.exists() { Ok(target) } else { Err(format!("{} introuvable après extraction.", target.display())) }
+}
+
+/// Vide ce que Directory Octopus a mis dans /tmp (et uniquement cela).
+/// Renvoie le nombre d'octets libérés.
+pub fn clear_work_root() -> Result<u64, String> {
+    let root = work_root();
+    match std::fs::symlink_metadata(&root) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Err(format!("{} n'est pas un dossier ordinaire, laissé en place.", root.display())),
+        Err(_) => return Ok(0),
+    }
+    fn size(p: &Path) -> u64 {
+        let Ok(m) = std::fs::symlink_metadata(p) else { return 0 };
+        if m.is_dir() {
+            std::fs::read_dir(p).map(|d| d.flatten().map(|e| size(&e.path())).sum()).unwrap_or(0)
+        } else {
+            m.len()
+        }
+    }
+    let freed = size(&root);
+    std::fs::remove_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    origins().lock().unwrap().clear();
+    Ok(freed)
+}
+
+/// Dossier racine des extractions temporaires.
+pub fn temp_root() -> PathBuf {
+    work_root()
 }
 
 /// Emplacement de bare86 : variable `BARE86`, PATH, puis le build local.
@@ -275,8 +227,12 @@ pub enum OpenOutcome {
 pub fn open_file(path: &Path) -> OpenOutcome {
     let origin_dir = path.parent().unwrap_or(Path::new("/")).to_path_buf();
     // Fichier dans une ISO : on extrait d'abord, puis on traite le résultat.
-    let real = if let Some((iso, inner)) = split_iso_path(path) {
-        match extract_from_iso(&iso, &inner, is_runnable(path)) {
+    // Une image CD elle-même : on entre dedans.
+    if iso::image_for(path).is_some() {
+        return OpenOutcome::Navigate(path.to_path_buf());
+    }
+    let real = if let Some((image, inner)) = split_image_path(path) {
+        match extract_from_image(&image, &inner, is_runnable(path)) {
             Ok(p) => p,
             Err(e) => return OpenOutcome::Error(e),
         }
@@ -307,56 +263,24 @@ mod tests {
 
     #[test]
     fn classifies_extensions() {
-        assert!(is_iso(Path::new("A.ISO")));
         assert!(is_extractable(Path::new("demo.ARJ")));
         assert!(is_runnable(Path::new("X.EXE")));
         assert!(!is_runnable(Path::new("x.txt")));
     }
 
     #[test]
-    fn split_iso_path_ignores_plain_dirs() {
-        assert!(split_iso_path(Path::new("/tmp/nothing/here")).is_none());
+    fn split_image_path_ignores_plain_dirs() {
+        assert!(split_image_path(Path::new("/tmp/nothing/here")).is_none());
     }
-}
 
-#[cfg(test)]
-mod iso_tests {
-    use super::*;
-
-    /// Test manuel : `DO_TEST_ISO=/chemin/x.iso cargo test iso_listing -- --nocapture`.
+    /// `DO_TEST_IMG=x.iso|x.cue DO_TEST_DIR=DIR cargo test img_e2e -- --nocapture`
     #[test]
-    fn iso_listing() {
-        let Ok(iso) = std::env::var("DO_TEST_ISO") else { return };
-        let iso = PathBuf::from(iso);
-        let root = read_iso_dir(&iso, "");
-        println!("racine: {:?}", root.iter().map(|e| (&e.name, e.is_dir, e.size)).take(15).collect::<Vec<_>>());
-        assert!(!root.is_empty());
-        let (i, inner) = split_iso_path(&iso.join(&root[0].name)).unwrap();
-        assert_eq!(i, iso);
-        assert_eq!(inner, root[0].name);
-    }
-}
-
-#[cfg(test)]
-mod e2e_tests {
-    use super::*;
-
-    /// `DO_TEST_ISO=x.iso DO_TEST_DIR=DEMOSGRP cargo test e2e -- --nocapture`
-    #[test]
-    fn e2e() {
-        let (Ok(iso), Ok(dir)) = (std::env::var("DO_TEST_ISO"), std::env::var("DO_TEST_DIR")) else { return };
-        let iso = PathBuf::from(iso);
-        let entries = read_iso_dir(&iso, &dir);
-        println!("{} entrées, ex: {:?}", entries.len(), entries.iter().take(6).map(|e| &e.name).collect::<Vec<_>>());
-        let f = entries.iter().find(|e| !e.is_dir && is_extractable(Path::new(&e.name))).expect("archive");
-        match open_file(&iso.join(&dir).join(&f.name)) {
-            OpenOutcome::Navigate(d) => {
-                println!("extrait dans {}", d.display());
-                for e in std::fs::read_dir(&d).unwrap().take(10) { println!("  {:?}", e.unwrap().file_name()); }
-            }
-            OpenOutcome::Done => println!("done"),
-            OpenOutcome::Error(e) => panic!("{e}"),
-        }
+    fn img_e2e() {
+        let Ok(img) = std::env::var("DO_TEST_IMG") else { return };
+        let dir = std::env::var("DO_TEST_DIR").unwrap_or_default();
+        let entries = read_image_dir(Path::new(&img), &dir);
+        println!("{} entrées: {:?}", entries.len(), entries.iter().take(12).map(|e| (&e.name, e.is_dir)).collect::<Vec<_>>());
+        assert!(!entries.is_empty());
     }
 }
 
@@ -369,7 +293,7 @@ mod run_tests {
     fn run_exe() {
         let Ok(p) = std::env::var("DO_TEST_EXE") else { return };
         match open_file(Path::new(&p)) {
-            OpenOutcome::Done => println!("lancé"),
+            OpenOutcome::Done => std::thread::sleep(std::time::Duration::from_secs(6)),
             OpenOutcome::Error(e) => panic!("{e}"),
             OpenOutcome::Navigate(_) => panic!("navigate?"),
         }

@@ -301,8 +301,8 @@ fn watch_directory(path: &Path) -> (Option<RecommendedWatcher>, Option<mpsc::Rec
 /// nom. Un répertoire illisible (permissions, périphérique absent...) donne
 /// simplement une liste vide plutôt que de planter.
 fn read_directory(path: &Path) -> Vec<FileEntry> {
-    if let Some((iso, inner)) = archive::split_iso_path(path) {
-        return archive::read_iso_dir(&iso, &inner);
+    if let Some((iso, inner)) = archive::split_image_path(path) {
+        return archive::read_image_dir(&iso, &inner);
     }
     let mut dirs = Vec::new();
     let mut files = Vec::new();
@@ -582,7 +582,7 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
                 if enter_pressed {
                     let typed = panel.path_input.trim().to_owned();
                     let candidate = PathBuf::from(&typed);
-                    if candidate.is_dir() || archive::split_iso_path(&candidate).is_some() {
+                    if candidate.is_dir() || archive::split_image_path(&candidate).is_some() {
                         panel.navigate_to(candidate);
                     } else {
                         response.invalid_path = Some(typed);

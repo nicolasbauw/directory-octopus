@@ -474,6 +474,25 @@ impl DirectoryOctopusApp {
                     }
                 }
             }
+            "clean_tmp" => {
+                // Les volets qui se trouvent dans nos extractions en sortent d'abord.
+                let tmp = archive::temp_root();
+                for panel in [&mut self.left, &mut self.right] {
+                    if Path::new(&panel.path).starts_with(&tmp) {
+                        let mut p = PathBuf::from(&panel.path);
+                        while !archive::origins_contain(&p) && p.parent().is_some_and(|q| q.starts_with(&tmp)) {
+                            p = p.parent().unwrap().to_path_buf();
+                        }
+                        let back = archive::origin_of_extraction(&p)
+                            .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())));
+                        panel.navigate_to(back);
+                    }
+                }
+                self.modal = Some(match archive::clear_work_root() {
+                    Ok(bytes) => Modal::Info(format!("Temporary files removed ({:.1} MB freed).", bytes as f64 / 1_048_576.0)),
+                    Err(e) => Modal::Error(format!("Could not clean {}:\n{e}", tmp.display())),
+                });
+            }
             "hex_read" => {
                 let panel = self.active_panel();
                 let dir = PathBuf::from(&panel.path);
