@@ -85,12 +85,17 @@ pub fn run_native(program: &Path, args: &[&str]) -> Result<(), String> {
 /// Dossiers temporaires créés par extraction d'une archive : racine → dossier
 /// d'origine, pour que « .. » à la racine d'une extraction revienne à
 /// l'endroit où se trouvait l'archive.
-fn origins() -> &'static Mutex<HashMap<PathBuf, PathBuf>> {
-    static ORIGINS: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
+fn origins() -> &'static Mutex<HashMap<PathBuf, (PathBuf, String)>> {
+    static ORIGINS: OnceLock<Mutex<HashMap<PathBuf, (PathBuf, String)>>> = OnceLock::new();
     ORIGINS.get_or_init(Default::default)
 }
 
 pub fn origin_of_extraction(dir: &Path) -> Option<PathBuf> {
+    origin_entry(dir).map(|(dir, _)| dir)
+}
+
+/// Dossier d'origine d'une extraction et nom de l'archive dans ce dossier.
+pub fn origin_entry(dir: &Path) -> Option<(PathBuf, String)> {
     origins().lock().ok()?.get(dir).cloned()
 }
 
@@ -226,7 +231,7 @@ pub fn extract_archive(archive: &Path, origin_dir: &Path, progress: &Progress) -
             return Err(if e == iso::CANCELLED { e } else { format!("Extraction de {} impossible :\n{e}", archive.display()) });
         }
     }
-    origins().lock().unwrap().insert(dest.clone(), origin_dir.to_path_buf());
+    origins().lock().unwrap().insert(dest.clone(), (origin_dir.to_path_buf(), archive.file_name().unwrap_or_default().to_string_lossy().into_owned()));
     Ok(dest)
 }
 

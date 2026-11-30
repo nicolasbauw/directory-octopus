@@ -193,10 +193,28 @@ impl PanelState {
     /// Remonte d'un niveau dans l'arborescence. Ne fait rien si le panneau
     /// est déjà à la racine (pas de parent).
     pub fn navigate_to_parent(&mut self) {
-        if let Some(origin) = archive::origin_of_extraction(Path::new(&self.path)) {
-            self.navigate_to(origin);
-        } else if let Some(parent) = Path::new(&self.path).parent() {
-            self.navigate_to(parent.to_path_buf());
+        let here = Path::new(&self.path);
+        // Le dossier quitté (ou l'archive dont on sort) sera sélectionné dans le parent.
+        let (target, leaving) = if let Some((origin, archive_name)) = archive::origin_entry(here) {
+            (Some(origin), Some(archive_name))
+        } else {
+            (here.parent().map(Path::to_path_buf), here.file_name().map(|n| n.to_string_lossy().into_owned()))
+        };
+        if let Some(target) = target {
+            self.navigate_to(target);
+            if let Some(name) = leaving {
+                self.select_by_name(&name);
+            }
+        }
+    }
+
+    /// Place le curseur sur l'entrée `name` (sans effet si elle n'existe pas).
+    pub fn select_by_name(&mut self, name: &str) {
+        if let Some(idx) = self.entries.iter().position(|e| e.name == name) {
+            self.selected.clear();
+            self.selected.insert(idx);
+            self.range_anchor = Some(idx);
+            self.scroll_to_selected = true;
         }
     }
 }
@@ -283,6 +301,18 @@ mod tests {
         panel.path = "/a/b/c".into();
         panel.navigate_to_parent();
         assert_eq!(panel.path, "/a/b");
+    }
+
+    #[test]
+    fn navigate_to_parent_selects_the_folder_we_came_from() {
+        let root = std::env::temp_dir().join(format!("do-parent-test-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("aaa")).unwrap();
+        std::fs::create_dir_all(root.join("bbb/inner")).unwrap();
+        let mut panel = PanelState::at_path("test", root.join("bbb/inner"));
+        panel.navigate_to_parent();
+        let selected: Vec<_> = panel.selected_entries().map(|e| e.name.clone()).collect();
+        assert_eq!(selected, ["bbb"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
