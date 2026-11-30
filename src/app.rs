@@ -307,7 +307,7 @@ impl DirectoryOctopusApp {
         }
     }
 
-    fn handle_action(&mut self, action: &str) {
+    fn handle_action(&mut self, action: &str, ctx: &egui::Context) {
         if let Some(target) = action.strip_prefix("goto:") {
             self.active_panel_mut().navigate_to(PathBuf::from(target));
             return;
@@ -374,6 +374,20 @@ impl DirectoryOctopusApp {
             "run" => {
                 let panel = self.active_panel();
                 let dir = PathBuf::from(&panel.path);
+                // Dans une image CD, le fichier n'existe pas sur le disque :
+                // même traitement qu'un double-clic (extraction puis lancement).
+                if archive::split_image_path(&dir).is_some() {
+                    let for_left = self.left.active;
+                    let file = panel.selected_entries().find(|e| !e.is_dir).map(|e| dir.join(&e.name));
+                    match (file, &self.job) {
+                        (Some(path), None) => {
+                            self.job = Some(archive::start_open(path, for_left, ctx.clone()));
+                        }
+                        (None, _) => self.modal = Some(Modal::Error("Select a file to run.".to_owned())),
+                        _ => {}
+                    }
+                    return;
+                }
                 let first_file = panel.selected_entries().map(|e| dir.join(&e.name)).find(|p| p.is_file());
                 self.modal = match first_file {
                     Some(path) => Some(Modal::Run(RunState { path, args: String::new() })),
@@ -602,7 +616,7 @@ impl eframe::App for DirectoryOctopusApp {
                     clicked_action = Some(action.to_owned());
                 });
                 if let Some(action) = clicked_action {
-                    self.handle_action(&action);
+                    self.handle_action(&action, &ctx);
                 }
             });
 

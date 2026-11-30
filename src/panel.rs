@@ -432,9 +432,12 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
                         egui::FontId::monospace(theme::LIST_TEXT_SIZE),
                         theme::LIST_BLUE,
                     );
+                    // Double-clic : un simple clic faisait remonter par mégarde.
                     if row_response.clicked() {
-                        navigate_to_parent = true;
                         activated = true;
+                    }
+                    if row_response.double_clicked() {
+                        navigate_to_parent = true;
                     }
                 }
 
