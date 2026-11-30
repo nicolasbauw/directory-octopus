@@ -339,6 +339,8 @@ impl DirectoryOctopusApp {
             panel.move_selection(1);
         } else if back {
             panel.navigate_to_parent();
+        } else if enter && panel.parent_selected {
+            panel.navigate_to_parent();
         } else if enter {
             let target = panel.selected_entries().next().map(|e| (PathBuf::from(&panel.path).join(&e.name), e.is_dir));
             match target {

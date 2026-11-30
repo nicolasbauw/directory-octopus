@@ -56,6 +56,8 @@ pub struct PanelState {
     pub range_anchor: Option<usize>,
     /// Demande de faire défiler la liste jusqu'à l'élément sélectionné (clavier).
     pub scroll_to_selected: bool,
+    /// Le curseur est sur la ligne « .. » (qui ne fait pas partie de `entries`).
+    pub parent_selected: bool,
     pub active: bool,
     /// Surveillance du dossier affiché (inotify/FSEvents/ReadDirectoryChangesW
     /// selon l'OS, via `notify`). Doit rester en vie tant qu'on veut recevoir
@@ -81,6 +83,7 @@ impl PanelState {
             selected: HashSet::new(),
             range_anchor: None,
             scroll_to_selected: false,
+            parent_selected: false,
             active: false,
             watcher: None,
             fs_events: None,
@@ -102,6 +105,7 @@ impl PanelState {
         self.path_input = self.path.clone();
         self.entries = read_directory(&path);
         self.selected.clear();
+        self.parent_selected = false;
         self.range_anchor = None;
         self.pending_refresh_since = None;
         // Remplacer `self.watcher` fait tomber l'ancien : sa surveillance de
@@ -157,16 +161,39 @@ impl PanelState {
     /// Déplace la sélection de `delta` lignes (flèches haut/bas) : un seul
     /// élément sélectionné, borné aux extrémités de la liste.
     pub fn move_selection(&mut self, delta: isize) {
+        if self.parent_selected {
+            // Depuis « .. », seul « bas » bouge : vers la première entrée.
+            if delta > 0 && !self.entries.is_empty() {
+                self.parent_selected = false;
+                self.selected.clear();
+                self.selected.insert(0);
+                self.range_anchor = Some(0);
+                self.scroll_to_selected = true;
+            }
+            return;
+        }
         if self.entries.is_empty() {
+            if self.has_parent() {
+                self.parent_selected = true;
+            }
             return;
         }
         let last = self.entries.len() as isize - 1;
         let current = self.range_anchor.filter(|i| self.selected.contains(i)).or_else(|| self.selected.iter().min().copied());
         let next = match current {
-            Some(i) => (i as isize + delta).clamp(0, last) as usize,
+            Some(i) => i as isize + delta,
             None if delta > 0 => 0,
-            None => last as usize,
+            None => last,
         };
+        if next < 0 && self.has_parent() {
+            // Au-dessus de la première entrée : la ligne « .. ».
+            self.selected.clear();
+            self.range_anchor = None;
+            self.parent_selected = true;
+            self.scroll_to_selected = true;
+            return;
+        }
+        let next = next.clamp(0, last) as usize;
         self.selected.clear();
         self.selected.insert(next);
         self.range_anchor = Some(next);
@@ -174,10 +201,16 @@ impl PanelState {
     }
 
     pub fn select_all(&mut self) {
+        self.parent_selected = false;
         self.selected = (0..self.entries.len()).collect();
     }
 
+    pub fn has_parent(&self) -> bool {
+        Path::new(&self.path).parent().is_some()
+    }
+
     pub fn select_none(&mut self) {
+        self.parent_selected = false;
         self.selected.clear();
         self.range_anchor = None;
     }
@@ -238,6 +271,7 @@ mod tests {
             selected: HashSet::new(),
             range_anchor: None,
             scroll_to_selected: false,
+            parent_selected: false,
             active: false,
             watcher: None,
             fs_events: None,
@@ -315,6 +349,20 @@ mod tests {
         panel.navigate_to_parent();
         let selected: Vec<_> = panel.selected_entries().map(|e| e.name.clone()).collect();
         assert_eq!(selected, ["bbb"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn arrow_up_from_first_entry_reaches_the_parent_row() {
+        let root = std::env::temp_dir().join(format!("do-updir-test-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        let mut panel = PanelState::at_path("test", root.clone());
+        panel.move_selection(1);
+        assert_eq!(panel.selected.len(), 1);
+        panel.move_selection(-1);
+        assert!(panel.parent_selected && panel.selected.is_empty());
+        panel.move_selection(1);
+        assert!(!panel.parent_selected && panel.selected.len() == 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -480,16 +528,28 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
                         Sense::click(),
                     );
                     let rect = row_response.rect;
-                    painter.rect_filled(rect, 0.0, Color32::TRANSPARENT);
+                    let (bg, fg) = if panel.parent_selected {
+                        (theme::LIST_BLUE, theme::LIST_SELECTED_TEXT)
+                    } else {
+                        (Color32::TRANSPARENT, theme::LIST_BLUE)
+                    };
+                    painter.rect_filled(rect, 0.0, bg);
                     painter.text(
                         rect.left_top() + Vec2::new(4.0, theme::LIST_TEXT_TOP_PADDING),
                         egui::Align2::LEFT_TOP,
                         "..",
                         egui::FontId::monospace(theme::LIST_TEXT_SIZE),
-                        theme::LIST_BLUE,
+                        fg,
                     );
+                    if panel.parent_selected && panel.scroll_to_selected {
+                        row_response.scroll_to_me(None);
+                        panel.scroll_to_selected = false;
+                    }
                     // Double-clic : un simple clic faisait remonter par mégarde.
                     if row_response.clicked() {
+                        panel.selected.clear();
+                        panel.range_anchor = None;
+                        panel.parent_selected = true;
                         activated = true;
                     }
                     if row_response.double_clicked() {
@@ -566,6 +626,7 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
                         panel.scroll_to_selected = false;
                     }
                     if row_response.clicked() {
+                        panel.parent_selected = false;
                         let (ctrl_held, shift_held) =
                             ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
                         if shift_held {

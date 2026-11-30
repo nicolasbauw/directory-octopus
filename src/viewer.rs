@@ -233,7 +233,7 @@ impl ImageViewer {
                 Color32::BLACK,
             );
         } else {
-            let cell = Vec2::new(THUMB_SHOWN + 12.0, THUMB_SHOWN + 24.0);
+            let cell = Vec2::new(THUMB_SHOWN + 8.0, THUMB_SHOWN + 14.0);
             let inner = rect.shrink(4.0);
             let cols = ((inner.width() / cell.x).floor() as usize).max(1);
             let rows = thumbs.files.len().div_ceil(cols);
@@ -250,7 +250,7 @@ impl ImageViewer {
                                 ui.painter().rect_filled(cell_rect, 0.0, theme::HEADER_ACTIVE_BG.gamma_multiply(0.35));
                             }
                             let pic = egui::Rect::from_center_size(
-                                cell_rect.center_top() + Vec2::new(0.0, 6.0 + THUMB_SHOWN / 2.0),
+                                cell_rect.center_top() + Vec2::new(0.0, 2.0 + THUMB_SHOWN / 2.0),
                                 Vec2::splat(THUMB_SHOWN),
                             );
                             if let Some(Some(tex)) = thumbs.textures.get(&path) {
@@ -274,7 +274,7 @@ impl ImageViewer {
                             }
                             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                             ui.painter().with_clip_rect(cell_rect).text(
-                                cell_rect.center_bottom() - Vec2::new(0.0, 4.0),
+                                cell_rect.center_bottom(),
                                 egui::Align2::CENTER_BOTTOM,
                                 name,
                                 egui::FontId::monospace(theme::SMALL_TEXT_SIZE - 2.0),
