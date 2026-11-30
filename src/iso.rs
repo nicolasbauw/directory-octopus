@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
+/// Message d'erreur d'une extraction interrompue par l'utilisateur.
+pub const CANCELLED: &str = "cancelled";
+
 pub const IMAGE_EXTENSIONS: &[&str] = &["iso", "bin", "img", "cue"];
 
 /// (taille de secteur, décalage des données dans le secteur).
@@ -224,11 +227,12 @@ impl Image {
         self.dir(rec).iter().map(|r| self.tree_size(r)).sum()
     }
 
-    fn copy_file(&self, rec: &Rec, dest: &Path) -> Result<(), String> {
+    fn copy_file(&self, rec: &Rec, dest: &Path, progress: &mut dyn FnMut(u64) -> bool) -> Result<(), String> {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         if std::fs::metadata(dest).is_ok_and(|m| m.len() == rec.size as u64) {
+            progress(rec.size as u64);
             return Ok(()); // déjà extrait
         }
         let mut out = File::create(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
@@ -239,14 +243,19 @@ impl Image {
             self.read_at(pos, &mut buf[..n])?;
             out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
             pos += n as u64;
+            if !progress(n as u64) {
+                drop(out);
+                let _ = std::fs::remove_file(dest);
+                return Err(CANCELLED.to_owned());
+            }
         }
         Ok(())
     }
 
     /// Extrait `rec` (fichier ou dossier, récursivement si `recursive`) vers `dest`.
-    pub fn extract(&self, rec: &Rec, dest: &Path, recursive: bool) -> Result<(), String> {
+    pub fn extract(&self, rec: &Rec, dest: &Path, recursive: bool, progress: &mut dyn FnMut(u64) -> bool) -> Result<(), String> {
         if !rec.is_dir {
-            return self.copy_file(rec, dest);
+            return self.copy_file(rec, dest, progress);
         }
         std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
         for child in self.dir(rec).iter() {
@@ -257,7 +266,7 @@ impl Image {
             if child.name.contains('/') || child.name == ".." {
                 continue;
             }
-            self.extract(child, &dest.join(&child.name), recursive)?;
+            self.extract(child, &dest.join(&child.name), recursive, progress)?;
         }
         Ok(())
     }

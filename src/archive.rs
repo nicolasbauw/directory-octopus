@@ -10,7 +10,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 use crate::iso;
 use crate::panel::FileEntry;
@@ -86,17 +87,58 @@ fn stable_hash(p: &Path) -> String {
     format!("{h:08x}")
 }
 
-fn run_extract(archive: &Path, dest: &Path, only: &[String]) -> Result<(), String> {
+/// Avancement partagé entre le thread d'extraction et l'interface.
+#[derive(Default)]
+pub struct Progress {
+    pub label: Mutex<String>,
+    pub done: AtomicU64,
+    /// 0 = inconnu (barre indéterminée).
+    pub total: AtomicU64,
+    pub cancel: AtomicBool,
+}
+
+impl Progress {
+    fn set_label(&self, s: impl Into<String>) {
+        *self.label.lock().unwrap() = s.into();
+    }
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+/// Lance `cmd`, attend sa fin en surveillant l'annulation ; renvoie (succès, sortie).
+fn run_cmd(mut cmd: Command, progress: &Progress) -> Result<(bool, String), String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let mut stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stdout.read_to_string(&mut s);
+        s
+    });
+    let status = loop {
+        if progress.cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            return Err(iso::CANCELLED.to_owned());
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(40)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    Ok((status.success(), reader.join().unwrap_or_default()))
+}
+
+fn run_extract(archive: &Path, dest: &Path, progress: &Progress) -> Result<(), String> {
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let mut cmd = Command::new("7z");
     cmd.args(["x", "-y", "-aos", "-bd", "-sccUTF-8"]).arg(format!("-o{}", dest.display())).arg(archive);
-    // `--` n'existe pas pour les noms de fichiers de 7z : on passe des chemins
-    // précis, jamais des noms commençant par `-` (préfixés de ./ le cas échéant).
-    for o in only {
-        cmd.arg(if o.starts_with('-') { format!("./{o}") } else { o.clone() });
-    }
-    let out = cmd.output().map_err(|e| format!("7z indisponible : {e}"))?;
-    if out.status.success() {
+    let (ok, out) = run_cmd(cmd, progress).map_err(|e| if e == iso::CANCELLED { e } else { format!("7z indisponible : {e}") })?;
+    if ok {
         return Ok(());
     }
     // Repli pour les formats que 7z gère mal selon la version.
@@ -105,7 +147,7 @@ fn run_extract(archive: &Path, dest: &Path, only: &[String]) -> Result<(), Strin
         "arj" => Some(("arj", vec!["x".to_owned(), "-y".to_owned()])),
         _ => None,
     };
-    if let (Some((tool, args)), true) = (fallback, only.is_empty()) {
+    if let Some((tool, args)) = fallback {
         let mut c = Command::new(tool);
         c.args(args).arg(archive);
         if tool == "unrar" {
@@ -113,21 +155,29 @@ fn run_extract(archive: &Path, dest: &Path, only: &[String]) -> Result<(), Strin
         } else {
             c.current_dir(dest);
         }
-        if c.output().is_ok_and(|o| o.status.success()) {
-            return Ok(());
+        match run_cmd(c, progress) {
+            Ok((true, _)) => return Ok(()),
+            Err(e) if e == iso::CANCELLED => return Err(e),
+            _ => {}
         }
     }
-    Err(String::from_utf8_lossy(&out.stdout).lines().rev().take(5).collect::<Vec<_>>().join("\n"))
+    Err(out.lines().rev().take(5).collect::<Vec<_>>().join("\n"))
 }
 
 /// Extrait toute l'archive `archive` dans /tmp et renvoie le dossier créé.
-pub fn extract_archive(archive: &Path, origin_dir: &Path) -> Result<PathBuf, String> {
+pub fn extract_archive(archive: &Path, origin_dir: &Path, progress: &Progress) -> Result<PathBuf, String> {
     let stem = archive.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "archive".to_owned());
     let dest = work_root().join(format!("{}-{stem}", stable_hash(archive)));
     if !dest.is_dir() {
-        if let Err(e) = run_extract(archive, &dest, &[]) {
-            let _ = std::fs::remove_dir_all(&dest);
-            return Err(format!("Extraction de {} impossible :\n{e}", archive.display()));
+        // On extrait à côté puis on renomme : un dossier à moitié rempli
+        // (annulation, plantage) ne sera jamais pris pour une extraction finie.
+        let partial = dest.with_extension("partial");
+        let _ = std::fs::remove_dir_all(&partial);
+        progress.set_label(format!("Extracting {}", archive.file_name().unwrap_or_default().to_string_lossy()));
+        let result = run_extract(archive, &partial, progress).and_then(|()| std::fs::rename(&partial, &dest).map_err(|e| e.to_string()));
+        if let Err(e) = result {
+            let _ = std::fs::remove_dir_all(&partial);
+            return Err(if e == iso::CANCELLED { e } else { format!("Extraction de {} impossible :\n{e}", archive.display()) });
         }
     }
     origins().lock().unwrap().insert(dest.clone(), origin_dir.to_path_buf());
@@ -136,20 +186,29 @@ pub fn extract_archive(archive: &Path, origin_dir: &Path) -> Result<PathBuf, Str
 
 /// Extrait un fichier d'une image CD (et, pour un exécutable, son dossier)
 /// dans /tmp ; renvoie le chemin extrait du fichier.
-pub fn extract_from_image(image: &Path, inner: &str, with_siblings: bool) -> Result<PathBuf, String> {
+pub fn extract_from_image(image: &Path, inner: &str, with_siblings: bool, progress: &Progress) -> Result<PathBuf, String> {
     let img = iso::image_for(image).ok_or("image illisible")?;
     let dest = work_root().join(format!("{}-img", stable_hash(image)));
     let target = dest.join(inner);
     let file = img.find(inner).ok_or_else(|| format!("{inner} absent de l'image"))?;
+    progress.set_label(format!("Extracting {}", file.name));
+    progress.done.store(0, Ordering::Relaxed);
+    let mut tick = |n: u64| {
+        progress.done.fetch_add(n, Ordering::Relaxed);
+        !progress.cancelled()
+    };
     if with_siblings {
         let dir_inner = inner.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
         let dir = img.find(dir_inner).ok_or("dossier absent de l'image")?;
         // Dossier assez petit : tout (sous-dossiers compris) ; sinon seulement
         // les fichiers directement dedans.
-        let recursive = img.tree_size(&dir) <= MAX_RECURSIVE_EXTRACT;
-        img.extract(&dir, &dest.join(dir_inner), recursive)?;
+        let full = img.tree_size(&dir);
+        let recursive = full <= MAX_RECURSIVE_EXTRACT;
+        progress.total.store(if recursive { full } else { 0 }, Ordering::Relaxed);
+        img.extract(&dir, &dest.join(dir_inner), recursive, &mut tick)?;
     } else {
-        img.extract(&file, &target, false)?;
+        progress.total.store(file.size as u64, Ordering::Relaxed);
+        img.extract(&file, &target, false, &mut tick)?;
     }
     if target.exists() { Ok(target) } else { Err(format!("{} introuvable après extraction.", target.display())) }
 }
@@ -224,7 +283,7 @@ pub enum OpenOutcome {
 }
 
 /// Double-clic sur le fichier `path` (réel, ou à l'intérieur d'une ISO).
-pub fn open_file(path: &Path) -> OpenOutcome {
+pub fn open_file(path: &Path, progress: &Progress) -> OpenOutcome {
     let origin_dir = path.parent().unwrap_or(Path::new("/")).to_path_buf();
     // Fichier dans une ISO : on extrait d'abord, puis on traite le résultat.
     // Une image CD elle-même : on entre dedans.
@@ -232,16 +291,19 @@ pub fn open_file(path: &Path) -> OpenOutcome {
         return OpenOutcome::Navigate(path.to_path_buf());
     }
     let real = if let Some((image, inner)) = split_image_path(path) {
-        match extract_from_image(&image, &inner, is_runnable(path)) {
+        match extract_from_image(&image, &inner, is_runnable(path), progress) {
             Ok(p) => p,
+            Err(e) if e == iso::CANCELLED => return OpenOutcome::Done,
             Err(e) => return OpenOutcome::Error(e),
         }
     } else {
         path.to_path_buf()
     };
     if is_extractable(&real) {
-        return match extract_archive(&real, &origin_dir) {
+        progress.total.store(0, Ordering::Relaxed);
+        return match extract_archive(&real, &origin_dir, progress) {
             Ok(dir) => OpenOutcome::Navigate(dir),
+            Err(e) if e == iso::CANCELLED => OpenOutcome::Done,
             Err(e) => OpenOutcome::Error(e),
         };
     }
@@ -255,6 +317,37 @@ pub fn open_file(path: &Path) -> OpenOutcome {
         Ok(()) => OpenOutcome::Done,
         Err(e) => OpenOutcome::Error(format!("Could not open {}:\n{e}", real.display())),
     }
+}
+
+/// Ouverture d'un fichier en tâche de fond.
+pub struct Job {
+    pub progress: Arc<Progress>,
+    pub for_left: bool,
+    pub started: std::time::Instant,
+    rx: mpsc::Receiver<OpenOutcome>,
+}
+
+impl Job {
+    pub fn poll(&self) -> Option<OpenOutcome> {
+        match self.rx.try_recv() {
+            Ok(o) => Some(o),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(OpenOutcome::Error("Extraction thread failed.".to_owned())),
+        }
+    }
+}
+
+/// Lance `open_file(path)` dans un thread ; `ctx` est réveillé à la fin.
+pub fn start_open(path: PathBuf, for_left: bool, ctx: egui::Context) -> Job {
+    let progress = Arc::new(Progress::default());
+    let (tx, rx) = mpsc::channel();
+    let p = progress.clone();
+    std::thread::spawn(move || {
+        let outcome = open_file(&path, &p);
+        let _ = tx.send(outcome);
+        ctx.request_repaint();
+    });
+    Job { progress, for_left, started: std::time::Instant::now(), rx }
 }
 
 #[cfg(test)]
@@ -292,10 +385,32 @@ mod run_tests {
     #[test]
     fn run_exe() {
         let Ok(p) = std::env::var("DO_TEST_EXE") else { return };
-        match open_file(Path::new(&p)) {
+        match open_file(Path::new(&p), &Progress::default()) {
             OpenOutcome::Done => std::thread::sleep(std::time::Duration::from_secs(6)),
             OpenOutcome::Error(e) => panic!("{e}"),
             OpenOutcome::Navigate(_) => panic!("navigate?"),
         }
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+
+    /// `DO_TEST_BIG=/x.iso/chemin/gros.zip cargo test job_cancel -- --nocapture`
+    #[test]
+    fn job_cancel() {
+        let Ok(p) = std::env::var("DO_TEST_BIG") else { return };
+        let job = start_open(PathBuf::from(&p), true, egui::Context::default());
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let (d, t) = (job.progress.done.load(Ordering::Relaxed), job.progress.total.load(Ordering::Relaxed));
+        println!("avant annulation: {d}/{t}");
+        job.progress.cancel.store(true, Ordering::Relaxed);
+        let start = std::time::Instant::now();
+        let out = loop {
+            if let Some(o) = job.poll() { break o; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        println!("fini en {:?}, annulé={}", start.elapsed(), matches!(out, OpenOutcome::Done));
     }
 }

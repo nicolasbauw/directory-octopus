@@ -825,3 +825,35 @@ pub fn show_modal(ctx: &Context, modal: &mut Modal, window_rect: egui::Rect) -> 
         ),
     }
 }
+
+/// Pop-up d'avancement d'une extraction en tâche de fond. `fraction` est
+/// `None` quand la taille totale est inconnue (barre indéterminée). Renvoie
+/// `true` si l'utilisateur demande l'annulation (bouton ou Échap).
+pub fn show_progress_popup(ctx: &Context, label: &str, fraction: Option<f32>, detail: &str) -> bool {
+    let mut cancel = false;
+    popup_frame(ctx, ERROR_POPUP_WIDTH, |ui| {
+        ui.label(RichText::new(label).color(Color32::BLACK).monospace().size(theme::SMALL_TEXT_SIZE));
+        ui.add_space(6.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0 * ui.ctx().zoom_factor().max(1.0)), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 0.0, Color32::WHITE);
+        let bar = match fraction {
+            Some(f) => egui::Rect::from_min_max(rect.min, egui::pos2(rect.min.x + rect.width() * f.clamp(0.0, 1.0), rect.max.y)),
+            None => {
+                // Bloc qui fait des allers-retours : on ne connaît pas la fin.
+                let t = ui.input(|i| i.time) as f32;
+                let w = rect.width() * 0.25;
+                let x = rect.min.x + (rect.width() - w) * (0.5 + 0.5 * (t * 2.5).sin());
+                egui::Rect::from_min_max(egui::pos2(x, rect.min.y), egui::pos2(x + w, rect.max.y))
+            }
+        };
+        ui.painter().rect_filled(bar, 0.0, theme::HEADER_ACTIVE_BG);
+        theme::draw_bevel(ui.painter(), rect, false);
+        ui.add_space(4.0);
+        ui.label(RichText::new(detail).color(Color32::BLACK).monospace().size(theme::SMALL_TEXT_SIZE));
+        ui.add_space(8.0);
+        if popup_button(ui, "Cancel") {
+            cancel = true;
+        }
+    });
+    cancel || escape_pressed(ctx)
+}

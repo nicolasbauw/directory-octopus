@@ -128,6 +128,8 @@ pub struct DirectoryOctopusApp {
     /// permet de détecter un changement (nouveau support de stockage choisi)
     /// et de rafraîchir immédiatement plutôt que d'attendre la minuterie.
     last_status_path: String,
+    /// Ouverture/extraction en cours en tâche de fond, le cas échéant.
+    job: Option<archive::Job>,
 }
 
 impl Default for DirectoryOctopusApp {
@@ -152,6 +154,7 @@ impl Default for DirectoryOctopusApp {
             // Dans le passé pour forcer un premier calcul dès la première frame.
             last_status_refresh: Instant::now() - STATUS_REFRESH_INTERVAL,
             last_status_path: String::new(),
+            job: None,
         };
         app.refresh_status_bar();
         app
@@ -621,14 +624,8 @@ impl eframe::App for DirectoryOctopusApp {
                         self.left.select_none();
                     }
                     for (resp, is_left) in [(&left_response, true), (&right_response, false)] {
-                        if let Some(path) = &resp.open_file {
-                            match archive::open_file(path) {
-                                archive::OpenOutcome::Navigate(dir) => {
-                                    if is_left { self.left.navigate_to(dir) } else { self.right.navigate_to(dir) }
-                                }
-                                archive::OpenOutcome::Done => {}
-                                archive::OpenOutcome::Error(e) => self.modal = Some(Modal::Error(e)),
-                            }
+                        if let (Some(path), None) = (&resp.open_file, &self.job) {
+                            self.job = Some(archive::start_open(path.clone(), is_left, ctx.clone()));
                         }
                     }
                     if left_response.invalid_path.is_some() || right_response.invalid_path.is_some() {
@@ -639,6 +636,35 @@ impl eframe::App for DirectoryOctopusApp {
 
         // Liseré 3D en relief tout autour de la fenêtre, façon écran Amiga.
         theme::draw_bevel(ui.painter(), window_rect, true);
+
+        if let Some(job) = &self.job {
+            if let Some(outcome) = job.poll() {
+                let for_left = job.for_left;
+                self.job = None;
+                match outcome {
+                    archive::OpenOutcome::Navigate(dir) => self.panel_mut(for_left).navigate_to(dir),
+                    archive::OpenOutcome::Done => {}
+                    archive::OpenOutcome::Error(e) => self.modal = Some(Modal::Error(e)),
+                }
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                // Pas de pop-up pour les opérations quasi instantanées.
+                if job.started.elapsed() > std::time::Duration::from_millis(300) && self.modal.is_none() {
+                    use std::sync::atomic::Ordering;
+                    let p = &job.progress;
+                    let (done, total) = (p.done.load(Ordering::Relaxed), p.total.load(Ordering::Relaxed));
+                    let label = p.label.lock().unwrap().clone();
+                    let (fraction, detail) = if total > 0 {
+                        (Some(done as f32 / total as f32), format!("{:.1} / {:.1} MB", done as f64 / 1_048_576.0, total as f64 / 1_048_576.0))
+                    } else {
+                        (None, format!("{:.0} s", job.started.elapsed().as_secs_f32()))
+                    };
+                    if crate::popups::show_progress_popup(&ctx, &label, fraction, &detail) {
+                        p.cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
 
         if let Some(modal) = &mut self.modal {
             match show_modal(&ctx, modal, window_rect) {
