@@ -638,7 +638,7 @@ impl eframe::App for DirectoryOctopusApp {
                 .find(|e| !e.is_dir)
                 .map(|e| dir.join(&e.name))
                 .filter(|p| crate::viewer::is_image(p));
-            viewer.sync(&ctx, wanted);
+            viewer.sync(&ctx, wanted, &self.left.path, &self.left.entries);
         }
         if (ctx.pixels_per_point() - self.zoom).abs() > f32::EPSILON {
             ctx.set_pixels_per_point(self.zoom);
@@ -688,11 +688,12 @@ impl eframe::App for DirectoryOctopusApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG_GREY))
             .show(ui, |ui| {
+                let mut viewer_event = None;
                 ui.columns(2, |columns| {
                     let left_response = show_panel(&mut columns[0], &mut self.left);
                     let right_response = match &mut self.viewer {
                         Some(viewer) => {
-                            viewer.show(&mut columns[1]);
+                            viewer_event = viewer.show(&mut columns[1]);
                             crate::panel::PanelResponse::default()
                         }
                         None => show_panel(&mut columns[1], &mut self.right),
@@ -717,6 +718,18 @@ impl eframe::App for DirectoryOctopusApp {
                         self.modal = Some(Modal::Error("Folder not found.".to_owned()));
                     }
                 });
+                match viewer_event {
+                    Some(crate::viewer::ViewerEvent::Select(path)) => {
+                        if let Some(name) = path.file_name() {
+                            self.left.select_by_name(&name.to_string_lossy());
+                        }
+                    }
+                    Some(crate::viewer::ViewerEvent::BackToThumbnails) => {
+                        self.left.select_none();
+                        self.left.range_anchor = None;
+                    }
+                    None => {}
+                }
             });
 
         // Liseré 3D en relief tout autour de la fenêtre, façon écran Amiga.
