@@ -130,6 +130,8 @@ pub struct DirectoryOctopusApp {
     last_status_path: String,
     /// Ouverture/extraction en cours en tâche de fond, le cas échéant.
     job: Option<archive::Job>,
+    /// Mode « Image viewer » : `Some` tant qu'il est actif.
+    viewer: Option<crate::viewer::ImageViewer>,
 }
 
 impl Default for DirectoryOctopusApp {
@@ -155,6 +157,7 @@ impl Default for DirectoryOctopusApp {
             last_status_refresh: Instant::now() - STATUS_REFRESH_INTERVAL,
             last_status_path: String::new(),
             job: None,
+            viewer: None,
         };
         app.refresh_status_bar();
         app
@@ -315,6 +318,11 @@ impl DirectoryOctopusApp {
         if self.modal.is_some() || self.job.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
+        if self.viewer.is_some() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.viewer = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title("Directory Octopus".to_owned()));
+            return;
+        }
         let (up, down, enter, back) = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::ArrowUp),
@@ -335,6 +343,8 @@ impl DirectoryOctopusApp {
             let target = panel.selected_entries().next().map(|e| (PathBuf::from(&panel.path).join(&e.name), e.is_dir));
             match target {
                 Some((dir, true)) => panel.navigate_to(dir),
+                // La visionneuse affiche déjà l'image : pas de lancement externe.
+                Some((file, false)) if self.viewer.is_some() && crate::viewer::is_image(&file) => {}
                 Some((file, false)) => self.job = Some(archive::start_open(file, for_left, ctx.clone())),
                 None => {}
             }
@@ -495,6 +505,10 @@ impl DirectoryOctopusApp {
                 }
             }
             "about" => self.modal = Some(Modal::About),
+            "image_viewer" => {
+                self.viewer = Some(Default::default());
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title("Image viewer mode - ESC to exit".to_owned()));
+            }
             "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             "upx" => {
                 let panel = self.active_panel();
@@ -610,7 +624,22 @@ impl eframe::App for DirectoryOctopusApp {
                 self.zoom = zoom;
             }
         }
+        // En mode visionneuse, le volet de gauche reste le seul à naviguer.
+        if self.viewer.is_some() {
+            self.left.active = true;
+            self.right.active = false;
+        }
         self.handle_keyboard(&ctx);
+        if let Some(viewer) = &mut self.viewer {
+            let dir = PathBuf::from(&self.left.path);
+            let wanted = self
+                .left
+                .selected_entries()
+                .find(|e| !e.is_dir)
+                .map(|e| dir.join(&e.name))
+                .filter(|p| crate::viewer::is_image(p));
+            viewer.sync(&ctx, wanted);
+        }
         if (ctx.pixels_per_point() - self.zoom).abs() > f32::EPSILON {
             ctx.set_pixels_per_point(self.zoom);
         }
@@ -661,7 +690,13 @@ impl eframe::App for DirectoryOctopusApp {
             .show(ui, |ui| {
                 ui.columns(2, |columns| {
                     let left_response = show_panel(&mut columns[0], &mut self.left);
-                    let right_response = show_panel(&mut columns[1], &mut self.right);
+                    let right_response = match &mut self.viewer {
+                        Some(viewer) => {
+                            viewer.show(&mut columns[1]);
+                            crate::panel::PanelResponse::default()
+                        }
+                        None => show_panel(&mut columns[1], &mut self.right),
+                    };
                     // Sélectionner dans un panneau annule la sélection de l'autre :
                     // une seule sélection peut exister à la fois entre les deux volets.
                     if left_response.activated {

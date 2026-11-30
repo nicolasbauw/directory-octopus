@@ -116,7 +116,7 @@ impl ButtonBarConfig {
                     None,
                     None,
                     Some(b("UPX", Grey, "upx")),
-                    None,
+                    Some(b("Image viewer", Red, "image_viewer")),
                 ],
                 vec![
                     None,

@@ -11,6 +11,7 @@ mod popups;
 mod search;
 mod status_bar;
 mod theme;
+mod viewer;
 
 use app::DirectoryOctopusApp;
 
