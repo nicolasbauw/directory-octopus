@@ -1,4 +1,5 @@
 mod app;
+mod archive;
 mod button_bar;
 mod config;
 mod disk_info;

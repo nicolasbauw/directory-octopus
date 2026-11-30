@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
+use crate::archive;
 use crate::button_bar::{show_button_bar, ButtonBarConfig};
 use crate::disk_info;
 use crate::file_ops;
@@ -599,6 +600,17 @@ impl eframe::App for DirectoryOctopusApp {
                         self.right.active = true;
                         self.left.active = false;
                         self.left.select_none();
+                    }
+                    for (resp, is_left) in [(&left_response, true), (&right_response, false)] {
+                        if let Some(path) = &resp.open_file {
+                            match archive::open_file(path) {
+                                archive::OpenOutcome::Navigate(dir) => {
+                                    if is_left { self.left.navigate_to(dir) } else { self.right.navigate_to(dir) }
+                                }
+                                archive::OpenOutcome::Done => {}
+                                archive::OpenOutcome::Error(e) => self.modal = Some(Modal::Error(e)),
+                            }
+                        }
                     }
                     if left_response.invalid_path.is_some() || right_response.invalid_path.is_some() {
                         self.modal = Some(Modal::Error("Folder not found.".to_owned()));

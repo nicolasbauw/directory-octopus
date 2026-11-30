@@ -8,6 +8,7 @@ use chrono::{DateTime, Local};
 use egui::{Color32, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::archive;
 use crate::disk_info;
 use crate::theme;
 
@@ -170,7 +171,9 @@ impl PanelState {
     /// Remonte d'un niveau dans l'arborescence. Ne fait rien si le panneau
     /// est déjà à la racine (pas de parent).
     pub fn navigate_to_parent(&mut self) {
-        if let Some(parent) = Path::new(&self.path).parent() {
+        if let Some(origin) = archive::origin_of_extraction(Path::new(&self.path)) {
+            self.navigate_to(origin);
+        } else if let Some(parent) = Path::new(&self.path).parent() {
             self.navigate_to(parent.to_path_buf());
         }
     }
@@ -298,6 +301,9 @@ fn watch_directory(path: &Path) -> (Option<RecommendedWatcher>, Option<mpsc::Rec
 /// nom. Un répertoire illisible (permissions, périphérique absent...) donne
 /// simplement une liste vide plutôt que de planter.
 fn read_directory(path: &Path) -> Vec<FileEntry> {
+    if let Some((iso, inner)) = archive::split_iso_path(path) {
+        return archive::read_iso_dir(&iso, &inner);
+    }
     let mut dirs = Vec::new();
     let mut files = Vec::new();
 
@@ -331,6 +337,8 @@ pub struct PanelResponse {
     /// `Some(chemin_saisi)` si l'utilisateur a validé (Entrée) un chemin dans
     /// la barre au-dessus des boutons du bas qui ne mène à aucun dossier.
     pub invalid_path: Option<String>,
+    /// Fichier sur lequel l'utilisateur vient de double-cliquer.
+    pub open_file: Option<PathBuf>,
 }
 
 /// Dessine un panneau fichiers (bandeau titre + liste), au style Directory Opus 4.
@@ -391,6 +399,7 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
     let scroll_height = visible_rows * theme::LIST_ROW_HEIGHT;
     let mut navigate_into: Option<PathBuf> = None;
     let mut navigate_to_parent = false;
+    let mut open_file: Option<PathBuf> = None;
     let list_frame = egui::Frame::new().fill(theme::BG_GREY).show(ui, |ui| {
         ui.set_min_size(Vec2::new(ui.available_width(), available_height));
         ScrollArea::vertical()
@@ -517,12 +526,18 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
                         activated = true;
                     }
 
-                    if is_dir && row_response.double_clicked() {
-                        navigate_into = Some(PathBuf::from(&panel.path).join(&entry_name));
+                    if row_response.double_clicked() {
+                        let target = PathBuf::from(&panel.path).join(&entry_name);
+                        if is_dir {
+                            navigate_into = Some(target);
+                        } else {
+                            open_file = Some(target);
+                        }
                     }
                 }
             });
     });
+    response.open_file = open_file;
     if let Some(target) = navigate_into {
         panel.navigate_to(target);
     } else if navigate_to_parent {
@@ -567,7 +582,7 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
                 if enter_pressed {
                     let typed = panel.path_input.trim().to_owned();
                     let candidate = PathBuf::from(&typed);
-                    if candidate.is_dir() {
+                    if candidate.is_dir() || archive::split_iso_path(&candidate).is_some() {
                         panel.navigate_to(candidate);
                     } else {
                         response.invalid_path = Some(typed);
