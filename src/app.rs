@@ -108,6 +108,21 @@ fn load_hex_view(path: PathBuf) -> Modal {
     }
 }
 
+/// Résultat d'une recherche lancée en tâche de fond.
+enum SearchResult {
+    Find { for_left: bool, outcome: search::FindOutcome },
+    Grep(Result<grep::GrepOutcome, regex::Error>),
+}
+
+/// Recherche (« Find » ou « Search ») en cours dans un thread, annulable.
+struct SearchJob {
+    label: &'static str,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    scanned: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    started: Instant,
+    rx: std::sync::mpsc::Receiver<SearchResult>,
+}
+
 pub struct DirectoryOctopusApp {
     left: PanelState,
     right: PanelState,
@@ -130,6 +145,7 @@ pub struct DirectoryOctopusApp {
     last_status_path: String,
     /// Ouverture/extraction en cours en tâche de fond, le cas échéant.
     job: Option<archive::Job>,
+    search_job: Option<SearchJob>,
     /// Mode « Image viewer » : `Some` tant qu'il est actif.
     viewer: Option<crate::viewer::ImageViewer>,
 }
@@ -157,6 +173,7 @@ impl Default for DirectoryOctopusApp {
             last_status_refresh: Instant::now() - STATUS_REFRESH_INTERVAL,
             last_status_path: String::new(),
             job: None,
+            search_job: None,
             viewer: None,
         };
         app.refresh_status_bar();
@@ -315,7 +332,7 @@ impl DirectoryOctopusApp {
     fn handle_keyboard(&mut self, ctx: &egui::Context) {
         // Pas de raccourcis quand un pop-up, une extraction ou un champ de
         // saisie (barre de chemin...) a la main.
-        if self.modal.is_some() || self.job.is_some() || ctx.egui_wants_keyboard_input() {
+        if self.modal.is_some() || self.job.is_some() || self.search_job.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
         if self.viewer.is_some() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -367,6 +384,71 @@ impl DirectoryOctopusApp {
                 None => {}
             }
         }
+    }
+
+    fn spawn_search(
+        label: &'static str,
+        ctx: &egui::Context,
+        work: impl FnOnce(&std::sync::atomic::AtomicBool, &std::sync::atomic::AtomicU64) -> SearchResult + Send + 'static,
+    ) -> SearchJob {
+        use std::sync::{atomic::{AtomicBool, AtomicU64}, Arc};
+        let cancel = Arc::new(AtomicBool::new(false));
+        let scanned = Arc::new(AtomicU64::new(0));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (c, sc, ctx) = (cancel.clone(), scanned.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(work(&c, &sc));
+            ctx.request_repaint();
+        });
+        SearchJob { label, cancel, scanned, started: Instant::now(), rx }
+    }
+
+    /// Termine/affiche la recherche en cours (appelé à chaque frame).
+    fn poll_search(&mut self, ctx: &egui::Context) {
+        use std::sync::atomic::Ordering;
+        let Some(job) = &self.search_job else { return };
+        let result = match job.rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(_) => {
+                self.search_job = None;
+                return;
+            }
+        };
+        let Some(result) = result else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            if job.started.elapsed() > std::time::Duration::from_millis(300) && self.modal.is_none() {
+                let detail = format!("{} scanned - {:.0} s", job.scanned.load(Ordering::Relaxed), job.started.elapsed().as_secs_f32());
+                if crate::popups::show_progress_popup(ctx, job.label, None, &detail) {
+                    job.cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            return;
+        };
+        let cancelled = job.cancel.load(Ordering::Relaxed);
+        self.search_job = None;
+        if cancelled {
+            return; // annulée : on jette le résultat partiel
+        }
+        self.modal = match result {
+            SearchResult::Find { for_left, outcome } => {
+                if outcome.matches.len() == 1 && !outcome.truncated {
+                    self.jump_to(for_left, &outcome.matches[0]);
+                    None
+                } else {
+                    Some(Modal::FindResults(FindResultsState { for_left, matches: outcome.matches, truncated: outcome.truncated }))
+                }
+            }
+            SearchResult::Grep(Ok(outcome)) => Some(Modal::SearchResults(SearchResultsState {
+                truncated: outcome.truncated,
+                matches: outcome
+                    .matches
+                    .into_iter()
+                    .map(|m| SearchResultLine { path: m.path, line_number: m.line_number, line: m.line })
+                    .collect(),
+            })),
+            SearchResult::Grep(Err(err)) => Some(Modal::Error(format!("Invalid search pattern: {err}"))),
+        };
     }
 
     fn handle_action(&mut self, action: &str, ctx: &egui::Context) {
@@ -753,6 +835,7 @@ impl eframe::App for DirectoryOctopusApp {
         // Liseré 3D en relief tout autour de la fenêtre, façon écran Amiga.
         theme::draw_bevel(ui.painter(), window_rect, true);
 
+        self.poll_search(&ctx);
         if let Some(job) = &self.job {
             if let Some(outcome) = job.poll() {
                 let for_left = job.for_left;
@@ -923,40 +1006,23 @@ impl eframe::App for DirectoryOctopusApp {
                 }
                 ModalAction::RunFind { for_left, pattern } => {
                     let root = PathBuf::from(&self.panel_mut(for_left).path);
-                    let pattern = pattern.trim();
-                    self.modal = if pattern.is_empty() {
-                        None
-                    } else {
-                        let outcome = search::find_matches(&root, pattern);
-                        if outcome.matches.len() == 1 && !outcome.truncated {
-                            self.jump_to(for_left, &outcome.matches[0]);
-                            None
-                        } else {
-                            Some(Modal::FindResults(FindResultsState {
-                                for_left,
-                                matches: outcome.matches,
-                                truncated: outcome.truncated,
-                            }))
-                        }
-                    };
+                    let pattern = pattern.trim().to_owned();
+                    self.modal = None;
+                    if !pattern.is_empty() {
+                        self.search_job = Some(Self::spawn_search("Searching files...", &ctx, move |cancel, scanned| {
+                            let outcome = search::find_matches_cancellable(&root, &pattern, cancel, scanned);
+                            SearchResult::Find { for_left, outcome }
+                        }));
+                    }
                 }
                 ModalAction::RunSearch { paths, pattern } => {
-                    let pattern = pattern.trim();
-                    self.modal = if pattern.is_empty() {
-                        None
-                    } else {
-                        match grep::search_in_files(&paths, pattern) {
-                            Ok(outcome) => Some(Modal::SearchResults(SearchResultsState {
-                                truncated: outcome.truncated,
-                                matches: outcome
-                                    .matches
-                                    .into_iter()
-                                    .map(|m| SearchResultLine { path: m.path, line_number: m.line_number, line: m.line })
-                                    .collect(),
-                            })),
-                            Err(err) => Some(Modal::Error(format!("Invalid search pattern: {err}"))),
-                        }
-                    };
+                    let pattern = pattern.trim().to_owned();
+                    self.modal = None;
+                    if !pattern.is_empty() {
+                        self.search_job = Some(Self::spawn_search("Searching in files...", &ctx, move |cancel, scanned| {
+                            SearchResult::Grep(grep::search_in_files_cancellable(&paths, &pattern, cancel, scanned))
+                        }));
+                    }
                 }
                 ModalAction::JumpTo { for_left, path } => {
                     self.jump_to(for_left, &path);

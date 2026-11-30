@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use glob::{MatchOptions, Pattern};
 
@@ -18,14 +19,21 @@ pub struct FindOutcome {
 /// correspond au motif (`*` et `?` supportés, insensible à la casse).
 /// Parcourt le système de fichiers en direct (pas d'index à rafraîchir, donc
 /// jamais périmé) et fonctionne identiquement sur toutes les plateformes.
+#[cfg(test)]
 pub fn find_matches(root: &Path, pattern: &str) -> FindOutcome {
+    find_matches_cancellable(root, pattern, &AtomicBool::new(false), &AtomicU64::new(0))
+}
+
+/// Comme `find_matches`, mais s'arrête dès que `cancel` passe à `true` (le
+/// résultat est alors partiel) et compte dans `scanned` les éléments examinés.
+pub fn find_matches_cancellable(root: &Path, pattern: &str, cancel: &AtomicBool, scanned: &AtomicU64) -> FindOutcome {
     let Ok(pattern) = Pattern::new(pattern) else { return FindOutcome { matches: Vec::new(), truncated: false } };
     let options = MatchOptions { case_sensitive: false, require_literal_separator: false, require_literal_leading_dot: false };
 
     let mut results = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
-        if results.len() >= MAX_RESULTS {
+        if results.len() >= MAX_RESULTS || cancel.load(Ordering::Relaxed) {
             break;
         }
         let Ok(entries) = fs::read_dir(&dir) else { continue };
@@ -33,6 +41,7 @@ pub fn find_matches(root: &Path, pattern: &str) -> FindOutcome {
             if results.len() >= MAX_RESULTS {
                 break;
             }
+            scanned.fetch_add(1, Ordering::Relaxed);
             let name = entry.file_name();
             if pattern.matches_with(&name.to_string_lossy(), options) {
                 results.push(entry.path());
@@ -111,6 +120,15 @@ mod tests {
         let outcome = find_matches(&tmp.0, "*.txt");
         assert_eq!(outcome.matches.len(), 200);
         assert!(outcome.truncated);
+    }
+
+    #[test]
+    fn cancelled_search_stops_immediately() {
+        let tmp = TempDir::new("cancel");
+        fs::write(tmp.0.join("a.txt"), b"").unwrap();
+        let cancel = AtomicBool::new(true);
+        let outcome = find_matches_cancellable(&tmp.0, "*.txt", &cancel, &AtomicU64::new(0));
+        assert!(outcome.matches.is_empty());
     }
 
     #[test]

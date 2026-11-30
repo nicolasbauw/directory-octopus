@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use regex::Regex;
 
@@ -21,12 +22,27 @@ pub struct GrepOutcome {
 /// Cherche `pattern` (regex) ligne par ligne dans chaque fichier de `paths`.
 /// Les dossiers de la sélection sont ignorés (recherche non récursive), tout
 /// comme les fichiers illisibles en texte (binaires, encodage invalide...).
+#[cfg(test)]
 pub fn search_in_files(paths: &[PathBuf], pattern: &str) -> Result<GrepOutcome, regex::Error> {
+    search_in_files_cancellable(paths, pattern, &AtomicBool::new(false), &AtomicU64::new(0))
+}
+
+/// Comme `search_in_files`, mais s'arrête dès que `cancel` passe à `true` et
+/// compte dans `scanned` les lignes examinées.
+pub fn search_in_files_cancellable(
+    paths: &[PathBuf],
+    pattern: &str,
+    cancel: &AtomicBool,
+    scanned: &AtomicU64,
+) -> Result<GrepOutcome, regex::Error> {
     let regex = Regex::new(pattern)?;
     let mut matches = Vec::new();
     let mut truncated = false;
 
     'files: for path in paths {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         if !path.is_file() {
             continue;
         }
@@ -35,6 +51,12 @@ pub fn search_in_files(paths: &[PathBuf], pattern: &str) -> Result<GrepOutcome, 
             if matches.len() >= MAX_RESULTS {
                 truncated = true;
                 break 'files;
+            }
+            if idx % 4096 == 0 {
+                scanned.fetch_add(4096, Ordering::Relaxed);
+                if cancel.load(Ordering::Relaxed) {
+                    break 'files;
+                }
             }
             if regex.is_match(line) {
                 matches.push(GrepMatch { path: path.clone(), line_number: idx + 1, line: line.to_owned() });
