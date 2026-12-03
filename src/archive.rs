@@ -115,6 +115,19 @@ pub fn split_image_path(path: &Path) -> Option<(PathBuf, String)> {
     None
 }
 
+/// Chemin réel, lisible sur le disque, de `path` : tel quel hors image CD ;
+/// pour un fichier dans une image, il est d'abord extrait seul dans /tmp.
+pub fn real_file(path: &Path) -> Result<PathBuf, String> {
+    match split_image_path(path) {
+        Some((image, inner)) if !inner.is_empty() => {
+            extract_from_image(&image, &inner, false, &Progress::default()).map_err(|e| {
+                if e == iso::CANCELLED { "Extraction cancelled.".to_owned() } else { e }
+            })
+        }
+        _ => Ok(path.to_path_buf()),
+    }
+}
+
 /// Contenu d'un dossier d'une image CD.
 pub fn read_image_dir(image: &Path, inner: &str) -> Vec<FileEntry> {
     let Some(img) = iso::image_for(image) else { return Vec::new() };

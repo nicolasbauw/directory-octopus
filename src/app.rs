@@ -214,6 +214,24 @@ impl DirectoryOctopusApp {
         }
     }
 
+    /// Fichiers (pas les dossiers) sélectionnés dans le panneau actif, avec
+    /// leur chemin réel : ceux d'une image CD sont extraits dans /tmp.
+    fn selected_real_files(&self) -> Result<Vec<PathBuf>, String> {
+        let panel = self.active_panel();
+        let dir = PathBuf::from(&panel.path);
+        let in_image = archive::split_image_path(&dir).is_some();
+        let mut files = Vec::new();
+        for entry in panel.selected_entries().filter(|e| !e.is_dir) {
+            let path = dir.join(&entry.name);
+            if in_image {
+                files.push(archive::real_file(&path)?);
+            } else if path.is_file() {
+                files.push(path);
+            }
+        }
+        Ok(files)
+    }
+
     /// Le panneau actif (source) et l'autre (destination), pour Copy/Move.
     fn source_and_dest_mut(&mut self) -> (&mut PanelState, &mut PanelState) {
         if self.left.active { (&mut self.left, &mut self.right) } else { (&mut self.right, &mut self.left) }
@@ -228,8 +246,23 @@ impl DirectoryOctopusApp {
         if src_dir == dest_dir {
             return;
         }
+        let in_image = archive::split_image_path(&src_dir).is_some();
         for entry in source.selected_entries() {
-            let src_path = src_dir.join(&entry.name);
+            let mut src_path = src_dir.join(&entry.name);
+            if in_image {
+                // Depuis une image CD : on extrait d'abord le fichier (copie
+                // seulement ; les dossiers et le déplacement n'ont pas de sens).
+                if is_move || entry.is_dir {
+                    continue;
+                }
+                match archive::real_file(&src_path) {
+                    Ok(real) => src_path = real,
+                    Err(err) => {
+                        eprintln!("Extraction de {src_path:?} échouée : {err}");
+                        continue;
+                    }
+                }
+            }
             let result =
                 if is_move { file_ops::move_into(&src_path, &dest_dir) } else { file_ops::copy_into(&src_path, &dest_dir) };
             if let Err(err) = result {
@@ -505,10 +538,13 @@ impl DirectoryOctopusApp {
                 self.modal = Some(Modal::Find(FindState { for_left: self.left.active, pattern: String::new() }));
             }
             "search" => {
-                let panel = self.active_panel();
-                let dir = PathBuf::from(&panel.path);
-                let paths: Vec<PathBuf> =
-                    panel.selected_entries().map(|e| dir.join(&e.name)).filter(|p| grep::is_searchable_file(p)).collect();
+                let paths = match self.selected_real_files() {
+                    Ok(files) => files.into_iter().filter(|p| grep::is_searchable_file(p)).collect::<Vec<_>>(),
+                    Err(e) => {
+                        self.modal = Some(Modal::Error(e));
+                        return;
+                    }
+                };
                 self.modal = if paths.is_empty() {
                     Some(Modal::Error("Select at least one file to search in.".to_owned()))
                 } else {
@@ -539,12 +575,12 @@ impl DirectoryOctopusApp {
                 };
             }
             "read" => {
-                let panel = self.active_panel();
-                let dir = PathBuf::from(&panel.path);
-                let first_file = panel.selected_entries().map(|e| dir.join(&e.name)).find(|p| p.is_file());
-                self.modal = match first_file {
-                    Some(path) => Some(load_view_file(path, None)),
-                    None => Some(Modal::Error("Select a text file to view.".to_owned())),
+                self.modal = match self.selected_real_files() {
+                    Ok(files) => match files.into_iter().next() {
+                        Some(path) => Some(load_view_file(path, None)),
+                        None => Some(Modal::Error("Select a text file to view.".to_owned())),
+                    },
+                    Err(e) => Some(Modal::Error(e)),
                 };
             }
             "datestamp" => {
@@ -593,9 +629,13 @@ impl DirectoryOctopusApp {
                 };
             }
             "edit" => {
-                let panel = self.active_panel();
-                let dir = PathBuf::from(&panel.path);
-                let first_file = panel.selected_entries().map(|e| dir.join(&e.name)).find(|p| p.is_file());
+                let first_file = match self.selected_real_files() {
+                    Ok(files) => files.into_iter().next(),
+                    Err(e) => {
+                        self.modal = Some(Modal::Error(e));
+                        None
+                    }
+                };
                 if let Some(path) = first_file {
                     if is_text_file(&path) {
                         if let Err(err) = open::that(&path) {
@@ -629,9 +669,13 @@ impl DirectoryOctopusApp {
                 }
             }
             "extract" => {
-                let panel = self.active_panel();
-                let dir = PathBuf::from(&panel.path);
-                let first_file = panel.selected_entries().map(|e| dir.join(&e.name)).find(|p| p.is_file());
+                let first_file = match self.selected_real_files() {
+                    Ok(files) => files.into_iter().next(),
+                    Err(e) => {
+                        self.modal = Some(Modal::Error(e));
+                        None
+                    }
+                };
                 if let Some(path) = first_file {
                     if is_archive_file(&path) {
                         if let Err(err) = open::that(&path) {
@@ -660,12 +704,12 @@ impl DirectoryOctopusApp {
                 });
             }
             "hex_read" => {
-                let panel = self.active_panel();
-                let dir = PathBuf::from(&panel.path);
-                let first_file = panel.selected_entries().map(|e| dir.join(&e.name)).find(|p| p.is_file());
-                self.modal = match first_file {
-                    Some(path) => Some(load_hex_view(path)),
-                    None => Some(Modal::Error("Select a file to view in hex.".to_owned())),
+                self.modal = match self.selected_real_files() {
+                    Ok(files) => match files.into_iter().next() {
+                        Some(path) => Some(load_hex_view(path)),
+                        None => Some(Modal::Error("Select a file to view in hex.".to_owned())),
+                    },
+                    Err(e) => Some(Modal::Error(e)),
                 };
             }
             "rename" => {
