@@ -122,17 +122,39 @@ jobs:
             --output appimage
           mv ./*.AppImage "directory-octopus-${{ inputs.tag }}-x86_64.AppImage"
 
+      # Archive « binaire nu » en plus de l'AppImage : le binaire n'est lié
+      # dynamiquement qu'à la libc (X11/Wayland/xkbcommon sont chargés par
+      # dlopen), donc il tourne sans FUSE ni extraction, au prix de la même
+      # contrainte de version de glibc que l'AppImage. On y joint le .desktop
+      # et l'icône (déjà préparés ci-dessus sous leur nom définitif) pour
+      # permettre une installation manuelle avec intégration au bureau ; tar
+      # conserve le bit exécutable. Le .sha256 est calculé depuis le dossier
+      # de l'archive, donc `sha256sum -c` marche directement après téléchargement.
+      - name: Pack the Linux tarball
+        run: |
+          d=directory-octopus-${{ inputs.tag }}-x86_64-linux
+          mkdir "$d"
+          cp directory-octopus directory-octopus.png packaging/directory-octopus.desktop "$d"/
+          tar -czf "$d.tar.gz" "$d"
+          sha256sum "$d.tar.gz" > "$d.tar.gz.sha256"
+
       - uses: actions/upload-artifact@v4
         with:
           name: directory-octopus-appimage
-          path: directory-octopus-*.AppImage
+          path: |
+            directory-octopus-*.AppImage
+            directory-octopus-*.tar.gz
+            directory-octopus-*.tar.gz.sha256
 
       - name: Attach to the GitHub release
         if: inputs.publish
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag }}
-          files: directory-octopus-*.AppImage
+          files: |
+            directory-octopus-*.AppImage
+            directory-octopus-*.tar.gz
+            directory-octopus-*.tar.gz.sha256
 
   # MSI Windows : compilé nativement sur un runner Windows (toolchain MSVC
   # déjà en place). cargo-wix (WiX Toolset v3) génère le .msi à partir de
