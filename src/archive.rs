@@ -73,13 +73,22 @@ pub fn run_native(program: &Path, args: &[&str]) -> Result<(), String> {
             let _ = std::fs::set_permissions(program, perm);
         }
     }
-    Command::new(program)
-        .args(args)
+    let mut cmd = Command::new(program);
+    cmd.args(args)
         .current_dir(program.parent().unwrap_or(Path::new(".")))
-        .stdin(std::process::Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Impossible de lancer {} :\n{e}", program.display()))
+        .stdin(std::process::Stdio::null());
+    spawn_detached(&mut cmd).map_err(|e| format!("Impossible de lancer {} :\n{e}", program.display()))
+}
+
+/// Lance un processus sans bloquer l'interface, en confiant son `wait()` à
+/// un thread : sans lui, le processus resterait zombie (<defunct>) une fois
+/// terminé, jusqu'à la fermeture de directory-octopus.
+fn spawn_detached(cmd: &mut Command) -> std::io::Result<()> {
+    let mut child = cmd.spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 /// Dossiers temporaires créés par extraction d'une archive : racine → dossier
@@ -330,15 +339,13 @@ pub fn run_with_bare86(program: &Path, args: &[&str]) -> Result<(), String> {
         return Err("Cannot execute DOS/Windows programs, please install bare86".to_owned());
     }
     // Les fichiers extraits d'une ISO sont souvent en lecture seule.
-    Command::new(&bin)
-        .arg("--window")
+    let mut cmd = Command::new(&bin);
+    cmd.arg("--window")
         .arg(program.file_name().unwrap_or_default())
         .args(args)
         .current_dir(dir)
-        .stdin(std::process::Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Impossible de lancer {} :\n{e}", bin.display()))
+        .stdin(std::process::Stdio::null());
+    spawn_detached(&mut cmd).map_err(|e| format!("Impossible de lancer {} :\n{e}", bin.display()))
 }
 
 /// Ce qu'il faut faire d'un double-clic sur un fichier.
@@ -500,5 +507,23 @@ mod job_tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
         println!("fini en {:?}, annulé={}", start.elapsed(), matches!(out, OpenOutcome::Done));
+    }
+
+    /// Un processus lancé en détaché est ramassé à sa fin : il ne reste pas
+    /// d'enfant zombie (état Z) dans /proc.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detached_child_is_reaped() {
+        spawn_detached(&mut Command::new("true")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let me = std::process::id().to_string();
+        let zombies = std::fs::read_dir("/proc").unwrap().flatten().filter(|e| {
+            let stat = std::fs::read_to_string(e.path().join("stat")).unwrap_or_default();
+            // « pid (comm) état ppid … »
+            let rest = stat.rsplit_once(") ").map(|(_, r)| r).unwrap_or("");
+            let mut f = rest.split(' ');
+            f.next() == Some("Z") && f.next() == Some(me.as_str())
+        }).count();
+        assert_eq!(zombies, 0);
     }
 }
