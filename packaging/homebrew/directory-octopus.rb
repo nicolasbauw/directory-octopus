@@ -25,11 +25,11 @@ class DirectoryOctopus < Formula
         ln -s "#{prefix}/DirectoryOctopus.app" /Applications/DirectoryOctopus.app
 
       This binary is downloaded pre-built (from the project's GitHub
-      releases) rather than compiled here, and is unsigned. `brew` fetches it with curl, not
-      Safari, so it is normally never quarantined — but if macOS still
-      refuses to launch it ("cannot be opened because the developer cannot
-      be verified", or on newer macOS "is damaged and can't be opened" for
-      the very same reason), clear the flag by hand:
+      releases) rather than compiled here, and is unsigned. `brew` fetches
+      it with curl, not Safari, so it is normally never quarantined — but
+      if macOS still refuses to launch it ("cannot be opened because the
+      developer cannot be verified", or on newer macOS "is damaged and
+      can't be opened" for the very same reason), clear the flag by hand:
 
         xattr -d com.apple.quarantine "#{prefix}/DirectoryOctopus.app"
     EOS
