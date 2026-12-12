@@ -210,6 +210,7 @@ impl DirectoryOctopusApp {
                 panel.selected.clear();
                 panel.selected.insert(idx);
                 panel.range_anchor = Some(idx);
+                panel.range_cursor = None;
             }
         }
     }
@@ -389,9 +390,23 @@ impl DirectoryOctopusApp {
                 i.key_pressed(egui::Key::Backspace),
             )
         });
+        let shift = ctx.input(|i| i.modifiers.shift);
         let for_left = self.left.active;
         let panel = self.panel_mut(for_left);
-        if home {
+        // Maj + déplacement : étend la sélection au lieu de déplacer le curseur.
+        let extend = match (home, end, pg_up, pg_down, up, down) {
+            _ if !shift => None,
+            (true, ..) => Some(isize::MIN),
+            (_, true, ..) => Some(isize::MAX),
+            (_, _, true, ..) => Some(-10),
+            (_, _, _, true, ..) => Some(10),
+            (_, _, _, _, true, _) => Some(-1),
+            (.., true) => Some(1),
+            _ => None,
+        };
+        if let Some(delta) = extend {
+            panel.extend_selection(delta);
+        } else if home {
             panel.select_first();
         } else if end {
             panel.select_last();
@@ -871,6 +886,7 @@ impl eframe::App for DirectoryOctopusApp {
                     Some(crate::viewer::ViewerEvent::BackToThumbnails) => {
                         self.left.select_none();
                         self.left.range_anchor = None;
+                        self.left.range_cursor = None;
                     }
                     None => {}
                 }

@@ -40,7 +40,6 @@ pub struct PanelState {
     /// deux côtés).
     pub id: &'static str,
     pub title: String,
-    pub size_label: String,
     pub path: String,
     /// Contenu affiché/édité dans la barre de chemin : suit `path` tant que
     /// l'utilisateur ne tape pas, mais diverge librement pendant la saisie
@@ -54,6 +53,9 @@ pub struct PanelState {
     /// Point de départ d'une future sélection par plage (Maj+clic) : le
     /// dernier élément cliqué en clic simple ou Ctrl+clic.
     pub range_anchor: Option<usize>,
+    /// Extrémité mobile d'une sélection par plage au clavier (Maj+flèches) ;
+    /// l'autre extrémité est `range_anchor`.
+    pub range_cursor: Option<usize>,
     /// Demande de faire défiler la liste jusqu'à l'élément sélectionné (clavier).
     pub scroll_to_selected: bool,
     /// Après un changement de dossier : repartir du haut de la liste (sinon
@@ -79,12 +81,12 @@ impl PanelState {
         let mut panel = Self {
             id,
             title: String::new(),
-            size_label: "--".to_owned(),
             path: String::new(),
             path_input: String::new(),
             entries: Vec::new(),
             selected: HashSet::new(),
             range_anchor: None,
+            range_cursor: None,
             scroll_to_selected: false,
             reset_scroll: false,
             parent_selected: false,
@@ -112,6 +114,7 @@ impl PanelState {
         self.parent_selected = false;
         self.reset_scroll = true;
         self.range_anchor = None;
+        self.range_cursor = None;
         self.pending_refresh_since = None;
         // Remplacer `self.watcher` fait tomber l'ancien : sa surveillance de
         // l'ancien dossier s'arrête d'elle-même (Drop de `RecommendedWatcher`).
@@ -135,6 +138,7 @@ impl PanelState {
             .map(|(i, _)| i)
             .collect();
         self.range_anchor = None;
+        self.range_cursor = None;
     }
 
     /// Vide la file d'événements du watcher et, une fois la rafale retombée
@@ -173,6 +177,7 @@ impl PanelState {
                 self.selected.clear();
                 self.selected.insert(0);
                 self.range_anchor = Some(0);
+                self.range_cursor = None;
                 self.scroll_to_selected = true;
             }
             return;
@@ -184,7 +189,11 @@ impl PanelState {
             return;
         }
         let last = self.entries.len() as isize - 1;
-        let current = self.range_anchor.filter(|i| self.selected.contains(i)).or_else(|| self.selected.iter().min().copied());
+        let current = self
+            .range_cursor
+            .or(self.range_anchor)
+            .filter(|i| self.selected.contains(i))
+            .or_else(|| self.selected.iter().min().copied());
         let next = match current {
             Some(i) => i as isize + delta,
             None if delta > 0 => 0,
@@ -194,6 +203,7 @@ impl PanelState {
             // Au-dessus de la première entrée : la ligne « .. ».
             self.selected.clear();
             self.range_anchor = None;
+            self.range_cursor = None;
             self.parent_selected = true;
             self.scroll_to_selected = true;
             return;
@@ -202,6 +212,31 @@ impl PanelState {
         self.selected.clear();
         self.selected.insert(next);
         self.range_anchor = Some(next);
+        self.range_cursor = None;
+        self.scroll_to_selected = true;
+    }
+
+    /// Étend la sélection de `delta` lignes (Maj+flèches, Maj+PgUp/PgDn,
+    /// Maj+Home/End) : la plage va du point d'ancrage à un curseur qui se
+    /// déplace, et peut donc aussi se réduire en revenant en arrière.
+    pub fn extend_selection(&mut self, delta: isize) {
+        let Some(last) = self.entries.len().checked_sub(1) else {
+            return;
+        };
+        let anchor = self.range_anchor.filter(|i| self.selected.contains(i));
+        let cursor = self.range_cursor.filter(|i| self.selected.contains(i)).or(anchor);
+        let (anchor, next) = match (anchor, cursor) {
+            (Some(a), Some(c)) => (a, (c as isize).saturating_add(delta).clamp(0, last as isize) as usize),
+            // Rien de sélectionné (ou depuis « .. ») : on part du bord.
+            _ => {
+                let start = if delta > 0 { 0 } else { last };
+                (start, start)
+            }
+        };
+        self.parent_selected = false;
+        self.range_anchor = Some(anchor);
+        self.range_cursor = Some(next);
+        self.selected = (anchor.min(next)..=anchor.max(next)).collect();
         self.scroll_to_selected = true;
     }
 
@@ -210,6 +245,7 @@ impl PanelState {
         self.selected.clear();
         self.selected.insert(idx);
         self.range_anchor = Some(idx);
+        self.range_cursor = None;
         self.scroll_to_selected = true;
     }
 
@@ -236,6 +272,7 @@ impl PanelState {
         if self.has_parent() {
             self.selected.clear();
             self.range_anchor = None;
+            self.range_cursor = None;
             self.parent_selected = true;
             self.scroll_to_selected = true;
         } else if !self.entries.is_empty() {
@@ -263,6 +300,7 @@ impl PanelState {
         self.parent_selected = false;
         self.selected.clear();
         self.range_anchor = None;
+        self.range_cursor = None;
     }
 
     /// Sélectionne la plage continue entre le point d'ancrage courant (ou
@@ -271,6 +309,8 @@ impl PanelState {
         let anchor = self.range_anchor.unwrap_or(idx);
         let (start, end) = if anchor <= idx { (anchor, idx) } else { (idx, anchor) };
         self.selected = (start..=end).collect();
+        // Maj+flèches poursuit la plage depuis l'élément cliqué.
+        self.range_cursor = Some(idx);
     }
 
     /// Remonte d'un niveau dans l'arborescence. Ne fait rien si le panneau
@@ -297,6 +337,7 @@ impl PanelState {
             self.selected.clear();
             self.selected.insert(idx);
             self.range_anchor = Some(idx);
+            self.range_cursor = None;
             self.scroll_to_selected = true;
         }
     }
@@ -310,7 +351,6 @@ mod tests {
         PanelState {
             id: "left",
             title: "test".into(),
-            size_label: "--".into(),
             path: "/tmp".into(),
             path_input: "/tmp".into(),
             entries: vec![
@@ -320,6 +360,7 @@ mod tests {
             ],
             selected: HashSet::new(),
             range_anchor: None,
+            range_cursor: None,
             scroll_to_selected: false,
             reset_scroll: false,
             parent_selected: false,
@@ -370,6 +411,26 @@ mod tests {
         panel.range_anchor = Some(3);
         panel.select_range_to(0);
         assert_eq!(panel.selected, HashSet::from([0, 1, 2, 3]));
+    }
+
+    #[test]
+    fn shift_arrows_extend_and_shrink_selection_from_anchor() {
+        let mut panel = sample_panel();
+        panel.entries.push(FileEntry { name: "z.txt".into(), size: Some(1), is_dir: false, modified: None });
+        panel.move_selection(1); // curseur sur l'entrée 0
+        panel.move_selection(1); // entrée 1
+        panel.extend_selection(1);
+        panel.extend_selection(1);
+        assert_eq!(panel.selected, HashSet::from([1, 2, 3]));
+        panel.extend_selection(1); // borné à la dernière entrée
+        assert_eq!(panel.selected, HashSet::from([1, 2, 3]));
+        panel.extend_selection(-1); // la plage se réduit
+        assert_eq!(panel.selected, HashSet::from([1, 2]));
+        panel.extend_selection(-3); // et passe de l'autre côté de l'ancre
+        assert_eq!(panel.selected, HashSet::from([0, 1]));
+        // Une flèche sans Maj repart de l'extrémité mobile.
+        panel.move_selection(1);
+        assert_eq!(panel.selected, HashSet::from([1]));
     }
 
     #[test]
@@ -533,11 +594,13 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
     // Tant qu'une sélection est active, l'en-tête affiche son décompte à la
     // place de la taille du répertoire (retour visuel direct de la sélection
     // multiple, fichiers et dossiers confondus).
+    let count = panel.entries.len();
+    let count_text = format!("{count} {}", if count == 1 { "item" } else { "items" });
     let header_right_text = if panel.selected.is_empty() {
-        panel.size_label.clone()
+        count_text
     } else {
         let total_size: u64 = panel.selected_entries().filter_map(|e| e.size).sum();
-        format!("{} sel. ({total_size})", panel.selected.len())
+        format!("{} sel. ({total_size}) · {count_text}", panel.selected.len())
     };
 
     let header_frame = egui::Frame::new().fill(header_bg).inner_margin(2.0).show(ui, |ui| {
@@ -623,6 +686,7 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
                     if row_response.clicked() {
                         panel.selected.clear();
                         panel.range_anchor = None;
+                        panel.range_cursor = None;
                         panel.parent_selected = true;
                         activated = true;
                     }
@@ -695,7 +759,13 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
                         );
                     }
 
-                    if is_selected && panel.scroll_to_selected {
+                    // Défilement vers le curseur de plage s'il y en a un, sinon
+                    // vers la (première) ligne sélectionnée.
+                    let scroll_here = match panel.range_cursor.filter(|c| panel.selected.contains(c)) {
+                        Some(c) => idx == c,
+                        None => is_selected,
+                    };
+                    if scroll_here && panel.scroll_to_selected {
                         row_response.scroll_to_me(None);
                         panel.scroll_to_selected = false;
                     }
@@ -714,12 +784,14 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
                                 panel.selected.insert(idx);
                             }
                             panel.range_anchor = Some(idx);
+                            panel.range_cursor = None;
                         } else {
                             // Clic simple : ne garde que cet élément sélectionné,
                             // et devient le nouveau point d'ancrage pour Maj+clic.
                             panel.selected.clear();
                             panel.selected.insert(idx);
                             panel.range_anchor = Some(idx);
+                            panel.range_cursor = None;
                         }
                         activated = true;
                     }
