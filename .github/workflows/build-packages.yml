@@ -221,8 +221,12 @@ jobs:
   # ne "teste" donc pas la Formula de bout en bout : elle télécharge un
   # fichier qui n'existe sur ce site qu'une fois publié à la main après ce
   # run, pas pendant.
+  #
+  # macos-latest (Apple Silicon, d'où le suffixe arm64 du tarball) plutôt
+  # qu'une version épinglée : macos-14 a été retiré par GitHub et faisait
+  # échouer le job avant même la compilation.
   macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:

@@ -65,12 +65,15 @@ pub fn head_of(path: &Path) -> Vec<u8> {
 
 /// Lance un exécutable Linux (détaché), en le rendant exécutable au besoin.
 pub fn run_native(program: &Path, args: &[&str]) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    if let Ok(meta) = std::fs::metadata(program) {
-        let mut perm = meta.permissions();
-        if perm.mode() & 0o111 == 0 {
-            perm.set_mode(perm.mode() | 0o755);
-            let _ = std::fs::set_permissions(program, perm);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(program) {
+            let mut perm = meta.permissions();
+            if perm.mode() & 0o111 == 0 {
+                perm.set_mode(perm.mode() | 0o755);
+                let _ = std::fs::set_permissions(program, perm);
+            }
         }
     }
     let mut cmd = Command::new(program);
