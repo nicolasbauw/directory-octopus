@@ -1,17 +1,11 @@
 class DirectoryOctopus < Formula
   desc "Retro-inspired dual-pane file manager"
-  # directory-octopus (github.com/nicolasbauw/directory-octopus) est un
-  # dépôt privé : un lien vers lui ne mènerait nulle part pour qui installe
-  # via ce tap. Page officielle pas encore publiée à ce jour.
-  homepage "https://theorangenerd.ovh/#do"
-  # Binaire déjà compilé par la GitHub Action du dépôt (job "macos"),
-  # hébergé sur le site de l'auteur — pas construit ici. Ce n'est pas non
-  # plus construit "from source" en CI depuis ce tarball : plus personne
-  # d'autre que l'auteur ne peut télécharger le tarball source d'un dépôt
-  # privé.
-  url "https://theorangenerd.ovh/doctopus/directory-octopus-1.1.1-macos-arm64.tar.gz"
-  version "1.1.1"
-  sha256 "fe863a5eb3de74629e114e495412019fe8d184b32531d71f43e152eecb31d6ae"
+  homepage "https://github.com/nicolasbauw/directory-octopus"
+  # Binaire déjà compilé par la GitHub Action du dépôt (job "macos") et
+  # attaché à la release GitHub du tag : pas construit ici.
+  url "https://github.com/nicolasbauw/directory-octopus/releases/download/1.2.0/directory-octopus-1.2.0-macos-arm64.tar.gz"
+  version "1.2.0"
+  sha256 "a93ed32f81a1436d609d1a2d161a729c8f7b75a6ff04193113bd413941281382"
   license "MIT OR Apache-2.0"
 
   def install
@@ -30,8 +24,8 @@ class DirectoryOctopus < Formula
 
         ln -s "#{prefix}/DirectoryOctopus.app" /Applications/DirectoryOctopus.app
 
-      This binary is downloaded pre-built (from theorangenerd.ovh) rather
-      than compiled here, and is unsigned. `brew` fetches it with curl, not
+      This binary is downloaded pre-built (from the project's GitHub
+      releases) rather than compiled here, and is unsigned. `brew` fetches it with curl, not
       Safari, so it is normally never quarantined — but if macOS still
       refuses to launch it ("cannot be opened because the developer cannot
       be verified", or on newer macOS "is damaged and can't be opened" for

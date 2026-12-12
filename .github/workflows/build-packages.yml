@@ -3,7 +3,7 @@ name: Build packages
 # Uniquement manuel (workflow_dispatch) — même raisonnement que pour bytebox
 # (amstrad_cpc/.github/workflows/build-packages.yml) : packaging/homebrew/
 # directory-octopus.rb épinglera un sha256 du tarball macOS, calculable
-# seulement une fois ce tarball effectivement publié sur theorangenerd.ovh —
+# seulement une fois ce tarball effectivement attaché à la release GitHub —
 # un run automatique au moment du push de tag construirait donc toujours
 # avant que ce sha256 ne soit à jour, pour rien. `tag` précise quel tag
 # construire (obligatoire même sans publication : c'est lui qui détermine le
@@ -213,14 +213,11 @@ jobs:
           tag_name: ${{ inputs.tag }}
           files: target/wix/directory-octopus-*.msi
 
-  # macOS : compilé directement, pas via `brew install --build-from-source` —
-  # comme amstrad_cpc, ce dépôt est privé, donc Homebrew (ou n'importe qui)
-  # ne peut plus en télécharger le tarball source anonymement.
-  # packaging/homebrew/directory-octopus.rb pointe vers le binaire déjà
-  # construit ici, hébergé sur theorangenerd.ovh, pas vers ce dépôt. Ce job
-  # ne "teste" donc pas la Formula de bout en bout : elle télécharge un
-  # fichier qui n'existe sur ce site qu'une fois publié à la main après ce
-  # run, pas pendant.
+  # macOS : compilé directement, pas via `brew install --build-from-source`.
+  # packaging/homebrew/directory-octopus.rb (et le tap homebrew-doctopus)
+  # pointe vers le tarball construit ici et attaché à la release GitHub du
+  # tag. Ce job ne "teste" donc pas la Formula de bout en bout : son sha256
+  # n'est connu qu'à la fin de ce run.
   #
   # macos-latest (Apple Silicon, d'où le suffixe arm64 du tarball) plutôt
   # qu'une version épinglée : macos-14 a été retiré par GitHub et faisait
@@ -288,8 +285,8 @@ jobs:
       - name: Package the tarball
         run: tar -C dist -czf "directory-octopus-${{ inputs.tag }}-macos-arm64.tar.gz" directory-octopus DirectoryOctopus.app
 
-      # À recopier dans packaging/homebrew/directory-octopus.rb après avoir
-      # mis ce tarball en ligne sur theorangenerd.ovh — même geste manuel
+      # À recopier dans packaging/homebrew/directory-octopus.rb (et le tap
+      # homebrew-doctopus) une fois ce run terminé — même geste manuel
       # que le sha256 de PKGBUILD, pour la même raison : ce hash ne peut
       # exister avant que le fichier qu'il décrit soit, lui, publié.
       - name: Print the sha256 for the Homebrew formula
