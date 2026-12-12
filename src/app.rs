@@ -361,6 +361,12 @@ impl DirectoryOctopusApp {
         }
     }
 
+    /// Quitte le mode « Image viewer » (Échap ou second appui sur le bouton).
+    fn close_viewer(&mut self, ctx: &egui::Context) {
+        self.viewer = None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title("Directory Octopus".to_owned()));
+    }
+
     /// Navigation au clavier dans le volet actif : ↑/↓ changent la sélection,
     /// Entrée ouvre le dossier ou lance le fichier, Retour arrière remonte.
     fn handle_keyboard(&mut self, ctx: &egui::Context) {
@@ -370,8 +376,7 @@ impl DirectoryOctopusApp {
             return;
         }
         if self.viewer.is_some() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.viewer = None;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title("Directory Octopus".to_owned()));
+            self.close_viewer(ctx);
             return;
         }
         let (home, end, pg_up, pg_down) = ctx.input(|i| {
@@ -660,9 +665,13 @@ impl DirectoryOctopusApp {
                 }
             }
             "about" => self.modal = Some(Modal::About),
+            // Bascule : un second appui quitte le mode, comme Échap.
+            "image_viewer" if self.viewer.is_some() => self.close_viewer(ctx),
             "image_viewer" => {
                 self.viewer = Some(Default::default());
-                ctx.send_viewport_cmd(egui::ViewportCommand::Title("Image viewer mode - ESC to exit".to_owned()));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                    "Image viewer mode - ESC or Image viewer to exit".to_owned(),
+                ));
             }
             "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             "upx" => {
