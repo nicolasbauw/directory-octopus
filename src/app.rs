@@ -35,12 +35,35 @@ fn lines_from_content(content: &str) -> (Vec<String>, bool) {
     (lines, truncated)
 }
 
+/// Page de code 437 (MS-DOS, PC IBM) : caractères des octets 0x80 à 0xFF.
+const CP437_HIGH: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»\
+░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀\
+αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
+
+/// Décode un fichier texte : UTF-8 s'il est valide (BOM éventuel retiré),
+/// sinon CP437, l'encodage des fichiers texte MS-DOS. Le marqueur de fin de
+/// fichier DOS (^Z, 0x1A) et ce qui le suit sont ignorés.
+fn decode_text(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let bytes = match bytes.iter().position(|&b| b == 0x1A) {
+        Some(end) => &bytes[..end],
+        None => bytes,
+    };
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => {
+            let high: Vec<char> = CP437_HIGH.chars().collect();
+            bytes.iter().map(|&b| if b < 0x80 { b as char } else { high[usize::from(b - 0x80)] }).collect()
+        }
+    }
+}
+
 /// Charge `path` pour le visualisateur plein écran, ou renvoie un pop-up
 /// d'erreur si le fichier n'est pas du texte lisible.
 fn load_view_file(path: PathBuf, highlight_line: Option<usize>) -> Modal {
-    match std::fs::read_to_string(&path) {
-        Ok(content) => {
-            let (lines, truncated) = lines_from_content(&content);
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let (lines, truncated) = lines_from_content(&decode_text(&bytes));
             Modal::ViewFile(ViewFileState { path, lines, truncated, highlight_line, scrolled: false })
         }
         Err(err) => Modal::Error(format!("Cannot display {}:\n{err}", path.display())),
@@ -1113,5 +1136,28 @@ impl eframe::App for DirectoryOctopusApp {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cp437_table_covers_the_upper_half() {
+        assert_eq!(CP437_HIGH.chars().count(), 128);
+    }
+
+    #[test]
+    fn decodes_ms_dos_text_as_cp437() {
+        // « Été » + cadre, fins de ligne CRLF, ^Z final.
+        let dos = b"\x90t\x82\r\n\xC9\xCD\xBB\r\n\x1A\x00junk";
+        let (lines, _) = lines_from_content(&decode_text(dos));
+        assert_eq!(lines, ["Été", "╔═╗"]);
+    }
+
+    #[test]
+    fn keeps_valid_utf8_untouched() {
+        assert_eq!(decode_text("\u{feff}Été ╔═╗".as_bytes()), "Été ╔═╗");
     }
 }
