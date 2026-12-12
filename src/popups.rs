@@ -219,7 +219,7 @@ fn truncate_to_fit(ui: &egui::Ui, text: &str, font_id: &egui::FontId, max_width:
     let mut lo = 0usize;
     let mut hi = chars.len();
     while lo < hi {
-        let mid = lo + (hi - lo + 1) / 2;
+        let mid = lo + (hi - lo).div_ceil(2);
         let candidate = format!("{}...", chars[..mid].iter().collect::<String>());
         if text_width(ui, &candidate, font_id) <= max_width {
             lo = mid;

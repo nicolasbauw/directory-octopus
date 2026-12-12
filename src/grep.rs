@@ -101,7 +101,7 @@ mod tests {
         let file = tmp.0.join("a.txt");
         fs::write(&file, "hello world\nfoo bar\nhello again\n").unwrap();
 
-        let outcome = search_in_files(&[file.clone()], "hello").unwrap();
+        let outcome = search_in_files(std::slice::from_ref(&file), "hello").unwrap();
         assert_eq!(outcome.matches.len(), 2);
         assert_eq!(outcome.matches[0].line_number, 1);
         assert_eq!(outcome.matches[0].line, "hello world");

@@ -228,13 +228,13 @@ impl DirectoryOctopusApp {
         let Some(parent) = path.parent() else { return };
         let panel = self.panel_mut(for_left);
         panel.navigate_to(parent.to_path_buf());
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            if let Some(idx) = panel.entries.iter().position(|e| e.name == name) {
-                panel.selected.clear();
-                panel.selected.insert(idx);
-                panel.range_anchor = Some(idx);
-                panel.range_cursor = None;
-            }
+        if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && let Some(idx) = panel.entries.iter().position(|e| e.name == name)
+        {
+            panel.selected.clear();
+            panel.selected.insert(idx);
+            panel.range_anchor = Some(idx);
+            panel.range_cursor = None;
         }
     }
 
@@ -446,9 +446,7 @@ impl DirectoryOctopusApp {
             panel.move_selection(-1);
         } else if down {
             panel.move_selection(1);
-        } else if back {
-            panel.navigate_to_parent();
-        } else if enter && panel.parent_selected {
+        } else if back || (enter && panel.parent_selected) {
             panel.navigate_to_parent();
         } else if enter {
             let target = panel.selected_entries().next().map(|e| (PathBuf::from(&panel.path).join(&e.name), e.is_dir));
@@ -549,15 +547,14 @@ impl DirectoryOctopusApp {
         }
         if let Some((row_idx, col_idx)) = action.strip_prefix("edit_button:").and_then(parse_row_col) {
             if let Some(slot) = self.buttons.rows.get(row_idx).and_then(|row| row.get(col_idx)).and_then(|s| s.as_ref())
+                && let Some(command) = &slot.command
             {
-                if let Some(command) = &slot.command {
-                    self.modal = Some(Modal::CustomButton(CustomButtonState {
-                        row_idx,
-                        col_idx,
-                        label: slot.label.clone(),
-                        command: command.clone(),
-                    }));
-                }
+                self.modal = Some(Modal::CustomButton(CustomButtonState {
+                    row_idx,
+                    col_idx,
+                    label: slot.label.clone(),
+                    command: command.clone(),
+                }));
             }
             return;
         }
@@ -679,12 +676,11 @@ impl DirectoryOctopusApp {
                         None
                     }
                 };
-                if let Some(path) = first_file {
-                    if is_text_file(&path) {
-                        if let Err(err) = open::that(&path) {
-                            self.modal = Some(Modal::Error(format!("Could not open {}:\n{err}", path.display())));
-                        }
-                    }
+                if let Some(path) = first_file
+                    && is_text_file(&path)
+                    && let Err(err) = open::that(&path)
+                {
+                    self.modal = Some(Modal::Error(format!("Could not open {}:\n{err}", path.display())));
                 }
             }
             "about" => self.modal = Some(Modal::About),
@@ -723,12 +719,11 @@ impl DirectoryOctopusApp {
                         None
                     }
                 };
-                if let Some(path) = first_file {
-                    if is_archive_file(&path) {
-                        if let Err(err) = open::that(&path) {
-                            self.modal = Some(Modal::Error(format!("Could not open {}:\n{err}", path.display())));
-                        }
-                    }
+                if let Some(path) = first_file
+                    && is_archive_file(&path)
+                    && let Err(err) = open::that(&path)
+                {
+                    self.modal = Some(Modal::Error(format!("Could not open {}:\n{err}", path.display())));
                 }
             }
             "clean_tmp" => {
@@ -762,16 +757,15 @@ impl DirectoryOctopusApp {
             "rename" => {
                 let for_left = self.left.active;
                 let panel = self.active_panel();
-                if panel.selected.len() == 1 {
-                    if let Some(&idx) = panel.selected.iter().next() {
-                        if let Some(entry) = panel.entries.get(idx) {
-                            self.modal = Some(Modal::Rename(RenameState {
-                                for_left,
-                                old_name: entry.name.clone(),
-                                new_name: entry.name.clone(),
-                            }));
-                        }
-                    }
+                if panel.selected.len() == 1
+                    && let Some(&idx) = panel.selected.iter().next()
+                    && let Some(entry) = panel.entries.get(idx)
+                {
+                    self.modal = Some(Modal::Rename(RenameState {
+                        for_left,
+                        old_name: entry.name.clone(),
+                        new_name: entry.name.clone(),
+                    }));
                 }
             }
             "delete" => {
@@ -970,10 +964,10 @@ impl eframe::App for DirectoryOctopusApp {
                     let panel = self.panel_mut(for_left);
                     let dir = PathBuf::from(&panel.path);
                     let new_name = new_name.trim();
-                    if !new_name.is_empty() && new_name != old_name {
-                        if let Err(err) = std::fs::rename(dir.join(&old_name), dir.join(new_name)) {
-                            eprintln!("Renommage de {old_name:?} échoué : {err}");
-                        }
+                    if !new_name.is_empty() && new_name != old_name
+                        && let Err(err) = std::fs::rename(dir.join(&old_name), dir.join(new_name))
+                    {
+                        eprintln!("Renommage de {old_name:?} échoué : {err}");
                     }
                     panel.navigate_to(dir);
                     self.modal = None;
@@ -982,10 +976,10 @@ impl eframe::App for DirectoryOctopusApp {
                     let panel = self.panel_mut(for_left);
                     let dir = PathBuf::from(&panel.path);
                     let name = name.trim();
-                    if !name.is_empty() {
-                        if let Err(err) = std::fs::create_dir(dir.join(name)) {
-                            eprintln!("Création du dossier {name:?} échouée : {err}");
-                        }
+                    if !name.is_empty()
+                        && let Err(err) = std::fs::create_dir(dir.join(name))
+                    {
+                        eprintln!("Création du dossier {name:?} échouée : {err}");
                     }
                     panel.navigate_to(dir);
                     self.modal = None;

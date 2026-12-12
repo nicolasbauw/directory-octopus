@@ -154,11 +154,11 @@ impl PanelState {
         if received && self.pending_refresh_since.is_none() {
             self.pending_refresh_since = Some(Instant::now());
         }
-        if let Some(since) = self.pending_refresh_since {
-            if since.elapsed() >= FS_WATCH_DEBOUNCE {
-                self.refresh();
-                self.pending_refresh_since = None;
-            }
+        if let Some(since) = self.pending_refresh_since
+            && since.elapsed() >= FS_WATCH_DEBOUNCE
+        {
+            self.refresh();
+            self.pending_refresh_since = None;
         }
     }
 
@@ -559,8 +559,8 @@ fn read_directory(path: &Path) -> Vec<FileEntry> {
         }
     }
 
-    dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    dirs.sort_by_key(|a| a.name.to_lowercase());
+    files.sort_by_key(|a| a.name.to_lowercase());
     dirs.into_iter().chain(files).collect()
 }
 

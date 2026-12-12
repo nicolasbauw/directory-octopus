@@ -60,7 +60,7 @@ fn parse_record(b: &[u8], joliet: bool) -> Option<Rec> {
         return None; // « . » et « .. »
     }
     let mut name = if joliet {
-        let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
         String::from_utf16_lossy(&units)
     } else {
         raw.iter().map(|&c| c as char).collect()

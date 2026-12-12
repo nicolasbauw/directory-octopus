@@ -255,10 +255,10 @@ pub fn show_button_bar(ui: &mut Ui, config: &ButtonBarConfig, on_action: &mut dy
                     egui::FontId::monospace(10.0),
                     egui::Color32::BLACK,
                 );
-                if resp.clicked() {
-                    if let Some(path) = &slot.path {
-                        on_action(&format!("goto:{}", path.display()));
-                    }
+                if resp.clicked()
+                    && let Some(path) = &slot.path
+                {
+                    on_action(&format!("goto:{}", path.display()));
                 }
                 if resp.secondary_clicked() {
                     on_action(&format!("edit_drive:{row_idx}"));
@@ -287,10 +287,10 @@ pub fn show_button_bar(ui: &mut Ui, config: &ButtonBarConfig, on_action: &mut dy
                             egui::FontId::monospace(10.0),
                             fg,
                         );
-                        if resp.clicked() {
-                            if let Some(action) = &slot.action {
-                                on_action(action);
-                            }
+                        if resp.clicked()
+                            && let Some(action) = &slot.action
+                        {
+                            on_action(action);
                         }
                         if resp.secondary_clicked() && slot.command.is_some() {
                             on_action(&format!("edit_button:{row_idx}:{col_idx}"));
