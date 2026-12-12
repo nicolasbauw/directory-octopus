@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use egui::{Color32, Context, RichText, ScrollArea, TextEdit, Vec2};
 
+use crate::text_grid;
 use crate::theme;
 
 /// État d'édition d'un raccourci de la colonne de gauche (HOME:, ROOT:, ...),
@@ -702,38 +703,50 @@ fn show_search_results_popup(ctx: &Context, state: &SearchResultsState) -> Modal
 fn show_view_file_popup(ctx: &Context, state: &mut ViewFileState, window_rect: egui::Rect) -> ModalAction {
     let mut action = ModalAction::None;
     show_fullscreen_frame(ctx, window_rect, |ui| {
-        ui.label(
-            RichText::new(state.path.display().to_string()).color(Color32::BLACK).strong().size(theme::SMALL_TEXT_SIZE),
-        );
+        let mut title = state.path.display().to_string();
+        if state.truncated {
+            title.push_str("  (truncated — showing the first lines only)");
+        }
+        ui.label(RichText::new(title).color(Color32::BLACK).strong().size(theme::SMALL_TEXT_SIZE));
         ui.add_space(6.0);
 
         let close_row_height = theme::BUTTON_ROW_HEIGHT + 10.0;
         let content_height = (ui.available_height() - close_row_height).max(0.0);
         let number_width = state.lines.len().max(1).to_string().len();
 
-        ScrollArea::both().max_height(content_height).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            for (idx, line) in state.lines.iter().enumerate() {
-                let line_no = idx + 1;
-                let text = format!("{line_no:>number_width$} | {line}");
-                let resp = ui.add(
-                    egui::Label::new(RichText::new(text).color(Color32::BLACK).monospace().size(theme::LIST_TEXT_SIZE))
-                        .wrap_mode(egui::TextWrapMode::Extend),
-                );
-                if !state.scrolled && state.highlight_line == Some(line_no) {
-                    resp.scroll_to_me(Some(egui::Align::Center));
-                    state.scrolled = true;
-                }
+        // Grille à chasse fixe (cf. text_grid) : les colonnes restent alignées
+        // même avec des caractères semi-graphiques absents de Topaz. Seules
+        // les lignes visibles sont dessinées.
+        let font = egui::FontId::monospace(theme::LIST_TEXT_SIZE);
+        let cell = text_grid::cell_size(ctx, &font);
+        let prefix_cols = number_width + 3;
+        let max_cols = state.lines.iter().map(|l| text_grid::cells(l).len()).max().unwrap_or(0);
+        let row_height = cell.y;
+        // Lignes jointives : les blocs et traits verticaux se raccordent.
+        let item_spacing_y = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
+        let row_stride = row_height;
+
+        let mut scroll = ScrollArea::both().max_height(content_height).auto_shrink([false, false]);
+        if !state.scrolled {
+            if let Some(line) = state.highlight_line {
+                let offset = (line.saturating_sub(1) as f32 * row_stride - content_height / 2.0).max(0.0);
+                scroll = scroll.vertical_scroll_offset(offset);
             }
-            if state.truncated {
-                ui.label(
-                    RichText::new("(file truncated — showing the first lines only)")
-                        .color(Color32::BLACK)
-                        .italics()
-                        .size(theme::SMALL_TEXT_SIZE),
-                );
+            state.scrolled = true;
+        }
+        scroll.show_rows(ui, row_height, state.lines.len(), |ui, rows| {
+            let width = ((prefix_cols + max_cols) as f32 * cell.x).max(ui.available_width());
+            for idx in rows {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_height), egui::Sense::hover());
+                if state.highlight_line == Some(idx + 1) {
+                    ui.painter().rect_filled(rect, 0.0, theme::HEADER_INACTIVE_BG.gamma_multiply(0.4));
+                }
+                let mut line = text_grid::cells(&format!("{:>number_width$} | ", idx + 1));
+                line.extend(text_grid::cells(&state.lines[idx]));
+                text_grid::paint_cells(ui.painter(), rect.min, cell, &line, &font, Color32::BLACK);
             }
         });
+        ui.spacing_mut().item_spacing.y = item_spacing_y;
 
         ui.add_space(8.0);
         if popup_button(ui, "Close") {

@@ -10,6 +10,7 @@ mod panel;
 mod popups;
 mod search;
 mod status_bar;
+mod text_grid;
 mod theme;
 mod viewer;
 
