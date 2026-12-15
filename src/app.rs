@@ -272,20 +272,19 @@ impl DirectoryOctopusApp {
         }
         let in_image = archive::split_image_path(&src_dir).is_some();
         for entry in source.selected_entries() {
-            let mut src_path = src_dir.join(&entry.name);
+            let src_path = src_dir.join(&entry.name);
             if in_image {
-                // Depuis une image CD : on extrait d'abord le fichier (copie
-                // seulement ; les dossiers et le déplacement n'ont pas de sens).
-                if is_move || entry.is_dir {
+                // Depuis une image CD : copie seulement (le déplacement n'a
+                // pas de sens), fichiers comme dossiers, sans passer par /tmp.
+                if is_move {
                     continue;
                 }
-                match archive::real_file(&src_path) {
-                    Ok(real) => src_path = real,
-                    Err(err) => {
-                        eprintln!("Extraction de {src_path:?} échouée : {err}");
-                        continue;
-                    }
+                if let Some((image, inner)) = archive::split_image_path(&src_path)
+                    && let Err(err) = archive::copy_from_image(&image, &inner, &dest_dir)
+                {
+                    eprintln!("Extraction de {src_path:?} échouée : {err}");
                 }
+                continue;
             }
             let result =
                 if is_move { file_ops::move_into(&src_path, &dest_dir) } else { file_ops::copy_into(&src_path, &dest_dir) };

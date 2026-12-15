@@ -585,6 +585,7 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
 
     let mut response = PanelResponse::default();
     let mut activated = false;
+    let panel_rect = ui.available_rect_before_wrap();
     let header_bg = if panel.active {
         theme::HEADER_ACTIVE_BG
     } else {
@@ -606,18 +607,25 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
     let header_frame = egui::Frame::new().fill(header_bg).inner_margin(2.0).show(ui, |ui| {
         let size = Vec2::new(ui.available_width(), theme::PANEL_HEADER_HEIGHT);
         ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.label(
-                RichText::new(&panel.title)
-                    .color(theme::HEADER_TEXT)
-                    .size(theme::SMALL_TEXT_SIZE)
-                    .strong(),
-            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(&header_right_text)
                         .color(theme::HEADER_TEXT)
                         .size(theme::SMALL_TEXT_SIZE),
                 );
+                // Le titre (chemin) prend la place restante et est tronqué
+                // avec « … » s'il est trop long.
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&panel.title)
+                                .color(theme::HEADER_TEXT)
+                                .size(theme::SMALL_TEXT_SIZE)
+                                .strong(),
+                        )
+                        .truncate(),
+                    );
+                });
             });
         });
     });
@@ -718,7 +726,20 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
                     painter.rect_filled(rect, 0.0, row_bg);
 
                     let font_id = egui::FontId::monospace(theme::LIST_TEXT_SIZE);
-                    painter.text(
+                    let space_width = ui.ctx().fonts_mut(|f| f.glyph_width(&font_id, ' '));
+                    let size_right_x = rect.right() - 4.0;
+                    let date_right_x = size_right_x
+                        - space_width * theme::LIST_SIZE_COLUMN_CHARS
+                        - space_width * theme::LIST_DATE_GAP_CHARS;
+                    // Un nom trop long est coupé avant la colonne date, au
+                    // lieu de se superposer à la date et à la taille.
+                    let name_clip_right = if entry.modified.is_some() || entry.size.is_some() {
+                        date_right_x - space_width * 17.0
+                    } else {
+                        rect.right()
+                    };
+                    let name_clip = egui::Rect::from_min_max(rect.min, egui::pos2(name_clip_right.max(rect.left()), rect.max.y));
+                    painter.with_clip_rect(name_clip).text(
                         rect.left_top() + Vec2::new(4.0, theme::LIST_TEXT_TOP_PADDING),
                         egui::Align2::LEFT_TOP,
                         &entry.name,
@@ -735,11 +756,6 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
                     // dépendantes de la longueur réelle du texte affiché —
                     // sinon la colonne date se décale selon le nombre de
                     // chiffres de la taille.
-                    let space_width = ui.ctx().fonts_mut(|f| f.glyph_width(&font_id, ' '));
-                    let size_right_x = rect.right() - 4.0;
-                    let date_right_x = size_right_x
-                        - space_width * theme::LIST_SIZE_COLUMN_CHARS
-                        - space_width * theme::LIST_DATE_GAP_CHARS;
                     if let Some(size) = entry.size {
                         painter.text(
                             egui::pos2(size_right_x, rect.top() + theme::LIST_TEXT_TOP_PADDING),
@@ -863,6 +879,10 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
         });
     theme::draw_bevel(&ui.painter().with_clip_rect(path_frame.response.rect), path_frame.response.rect, false);
 
+    // Un clic n'importe où dans le panneau (fond vide compris) l'active.
+    if ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| panel_rect.contains(p))) {
+        activated = true;
+    }
     response.activated = activated;
     response
 }

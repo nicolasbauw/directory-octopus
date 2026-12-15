@@ -289,6 +289,15 @@ pub fn extract_from_image(image: &Path, inner: &str, with_siblings: bool, progre
     if target.exists() { Ok(target) } else { Err(format!("{} introuvable après extraction.", target.display())) }
 }
 
+/// Copie un fichier ou un dossier (récursivement) d'une image CD directement
+/// dans `dest_dir`, sans passer par /tmp.
+pub fn copy_from_image(image: &Path, inner: &str, dest_dir: &Path) -> Result<(), String> {
+    let img = iso::image_for(image).ok_or("image illisible")?;
+    let rec = img.find(inner).ok_or_else(|| format!("{inner} absent de l'image"))?;
+    let name = if inner.is_empty() { image.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { rec.name.clone() };
+    img.extract(&rec, &dest_dir.join(name), true, &mut |_| true)
+}
+
 /// Vide ce que Directory Octopus a mis dans /tmp (et uniquement cela).
 /// Renvoie le nombre d'octets libérés.
 pub fn clear_work_root() -> Result<u64, String> {
