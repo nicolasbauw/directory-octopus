@@ -112,7 +112,7 @@ impl ButtonBarConfig {
                 vec![
                     Some(b("Root", Blue, "root")),
                     None,
-                    Some(b("Clean Tmp", Grey, "clean_tmp")),
+                    None,
                     None,
                     None,
                     Some(b("UPX", Grey, "upx")),
@@ -130,7 +130,7 @@ impl ButtonBarConfig {
                 vec![
                     None,
                     Some(b("DELETE", Red, "delete")),
-                    None,
+                    Some(b("Clean Tmp", Grey, "clean_tmp")),
                     None,
                     None,
                     None,
