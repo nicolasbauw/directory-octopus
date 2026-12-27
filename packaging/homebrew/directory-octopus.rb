@@ -3,9 +3,9 @@ class DirectoryOctopus < Formula
   homepage "https://github.com/nicolasbauw/directory-octopus"
   # Binaire déjà compilé par la GitHub Action du dépôt (job "macos") et
   # attaché à la release GitHub du tag : pas construit ici.
-  url "https://github.com/nicolasbauw/directory-octopus/releases/download/1.2.0/directory-octopus-1.2.0-macos-arm64.tar.gz"
-  version "1.2.0"
-  sha256 "a93ed32f81a1436d609d1a2d161a729c8f7b75a6ff04193113bd413941281382"
+  url "https://github.com/nicolasbauw/directory-octopus/releases/download/1.2.1/directory-octopus-1.2.1-macos-arm64.tar.gz"
+  version "1.2.1"
+  sha256 "6e58004dbc8c69027421cc6d98ce7129674f602f5e757a2e988074a337993a31"
   license "MIT OR Apache-2.0"
 
   def install
