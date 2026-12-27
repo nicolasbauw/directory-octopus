@@ -1,5 +1,6 @@
 //! Mode « Image viewer » : le volet de droite affiche l'image sélectionnée
-//! dans le volet de gauche (qui reste le volet de navigation).
+//! dans le volet de gauche (qui reste le volet de navigation), ou les vignettes
+//! du dossier courant — ou de celui sous le curseur.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use std::sync::Arc;
 use egui::{Color32, ColorImage, RichText, TextureHandle, TextureOptions, Ui, Vec2};
 
 use crate::archive;
-use crate::panel::FileEntry;
+use crate::panel::{read_directory, FileEntry};
 use crate::theme;
 
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff"];
@@ -28,10 +29,15 @@ pub fn is_image(path: &Path) -> bool {
 
 type Loaded = Result<ColorImage, String>;
 
+/// Chemins des images parmi `entries`, dans le même ordre.
+fn image_files(dir: &Path, entries: &[FileEntry]) -> Vec<PathBuf> {
+    entries.iter().filter(|e| !e.is_dir && is_image(Path::new(&e.name))).map(|e| dir.join(&e.name)).collect()
+}
+
 /// Vignettes du dossier affiché : chargées à la demande (seulement celles
 /// qui sont visibles) par un thread unique, qui s'arrête avec cet objet.
 struct Thumbs {
-    dir: String,
+    dir: PathBuf,
     /// Fichiers images du dossier, dans l'ordre d'affichage.
     files: Vec<PathBuf>,
     textures: HashMap<PathBuf, Option<TextureHandle>>,
@@ -42,7 +48,7 @@ struct Thumbs {
 }
 
 impl Thumbs {
-    fn new(ctx: &egui::Context, dir: String, files: Vec<PathBuf>) -> Self {
+    fn new(ctx: &egui::Context, dir: PathBuf, files: Vec<PathBuf>) -> Self {
         let (to_worker, requests) = mpsc::channel::<PathBuf>();
         let (results, from_worker) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -117,12 +123,30 @@ fn load(path: &Path, max_side: u32) -> Loaded {
 
 impl ImageViewer {
     /// À appeler à chaque frame avec l'image actuellement sous le curseur du
-    /// volet de navigation (`None` si ce n'est pas une image).
-    pub fn sync(&mut self, ctx: &egui::Context, wanted: Option<PathBuf>, dir: &str, entries: &[FileEntry]) {
-        let files: Vec<PathBuf> =
-            entries.iter().filter(|e| !e.is_dir && is_image(Path::new(&e.name))).map(|e| Path::new(dir).join(&e.name)).collect();
-        if self.thumbs.as_ref().is_none_or(|t| t.dir != dir || t.files != files) {
-            self.thumbs = Some(Thumbs::new(ctx, dir.to_owned(), files));
+    /// volet de navigation (`None` si ce n'est pas une image). `subdir` est le
+    /// dossier sous le curseur, dont on montre alors les vignettes à la place
+    /// de celles du dossier courant (`dir`, de contenu `entries`).
+    pub fn sync(
+        &mut self,
+        ctx: &egui::Context,
+        wanted: Option<PathBuf>,
+        dir: &Path,
+        entries: &[FileEntry],
+        subdir: Option<PathBuf>,
+    ) {
+        let update = match subdir {
+            // Lu une seule fois, à l'arrivée du curseur sur le dossier.
+            Some(sub) => self.thumbs.as_ref().is_none_or(|t| t.dir != sub).then(|| {
+                let files = image_files(&sub, &read_directory(&sub));
+                (sub, files)
+            }),
+            None => {
+                let files = image_files(dir, entries);
+                self.thumbs.as_ref().is_none_or(|t| t.dir != dir || t.files != files).then(|| (dir.to_path_buf(), files))
+            }
+        };
+        if let Some((dir, files)) = update {
+            self.thumbs = Some(Thumbs::new(ctx, dir, files));
         }
         if let Some(t) = &mut self.thumbs {
             t.poll(ctx);
@@ -173,7 +197,10 @@ impl ImageViewer {
             }
             (Some(p), None) => p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             _ => match &self.thumbs {
-                Some(t) => format!("Thumbnails  {} images", t.files.len()),
+                Some(t) => {
+                    let folder = t.dir.file_name().unwrap_or_default().to_string_lossy();
+                    format!("Thumbnails  {folder}  {} images", t.files.len())
+                }
                 None => "Image viewer".to_owned(),
             },
         };
@@ -238,7 +265,7 @@ impl ImageViewer {
             let cols = ((inner.width() / cell.x).floor() as usize).max(1);
             let rows = thumbs.files.len().div_ceil(cols);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(&mut child, cell.y, rows, |ui, range| {
+            egui::ScrollArea::vertical().id_salt(&thumbs.dir).auto_shrink([false, false]).show_rows(&mut child, cell.y, rows, |ui, range| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 for row in range {
                     ui.horizontal(|ui| {

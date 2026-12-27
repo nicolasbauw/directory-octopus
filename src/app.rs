@@ -822,7 +822,11 @@ impl eframe::App for DirectoryOctopusApp {
                 .find(|e| !e.is_dir)
                 .map(|e| dir.join(&e.name))
                 .filter(|p| crate::viewer::is_image(p));
-            viewer.sync(&ctx, wanted, &self.left.path, &self.left.entries);
+            // Curseur sur un seul dossier : aperçu de son contenu.
+            let subdir = (self.left.selected.len() == 1)
+                .then(|| self.left.selected_entries().find(|e| e.is_dir).map(|e| dir.join(&e.name)))
+                .flatten();
+            viewer.sync(&ctx, wanted, &dir, &self.left.entries, subdir);
         }
         if (ctx.pixels_per_point() - self.zoom).abs() > f32::EPSILON {
             ctx.set_pixels_per_point(self.zoom);
@@ -904,7 +908,11 @@ impl eframe::App for DirectoryOctopusApp {
                 });
                 match viewer_event {
                     Some(crate::viewer::ViewerEvent::Select(path)) => {
-                        if let Some(name) = path.file_name() {
+                        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                            // Vignette d'un dossier en aperçu : on y entre.
+                            if parent != Path::new(&self.left.path) {
+                                self.left.navigate_to(parent.to_path_buf());
+                            }
                             self.left.select_by_name(&name.to_string_lossy());
                         }
                     }

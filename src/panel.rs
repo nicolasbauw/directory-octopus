@@ -536,7 +536,7 @@ fn watch_directory(path: &Path) -> (Option<RecommendedWatcher>, Option<mpsc::Rec
 /// Lit le contenu d'un répertoire : dossiers d'abord, puis fichiers, triés par
 /// nom. Un répertoire illisible (permissions, périphérique absent...) donne
 /// simplement une liste vide plutôt que de planter.
-fn read_directory(path: &Path) -> Vec<FileEntry> {
+pub fn read_directory(path: &Path) -> Vec<FileEntry> {
     if let Some((iso, inner)) = archive::split_image_path(path) {
         return archive::read_image_dir(&iso, &inner);
     }
