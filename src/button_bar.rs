@@ -124,7 +124,7 @@ impl ButtonBarConfig {
                     None,
                     None,
                     None,
-                    None,
+                    Some(b("Get Sizes", Grey, "get_sizes")),
                     Some(b("About", Blue, "about")),
                 ],
                 vec![

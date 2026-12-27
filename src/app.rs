@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::archive;
 use crate::button_bar::{show_button_bar, ButtonBarConfig};
+use crate::command_job::CommandJob;
 use crate::disk_info;
 use crate::file_ops;
 use crate::grep;
@@ -169,6 +170,8 @@ pub struct DirectoryOctopusApp {
     /// Ouverture/extraction en cours en tâche de fond, le cas échéant.
     job: Option<archive::Job>,
     search_job: Option<SearchJob>,
+    /// Commandes de boutons personnalisés en cours.
+    command_jobs: Vec<CommandJob>,
     /// Mode « Image viewer » : `Some` tant qu'il est actif.
     viewer: Option<crate::viewer::ImageViewer>,
 }
@@ -197,6 +200,7 @@ impl Default for DirectoryOctopusApp {
             last_status_path: String::new(),
             job: None,
             search_job: None,
+            command_jobs: Vec::new(),
             viewer: None,
         };
         app.refresh_status_bar();
@@ -326,10 +330,9 @@ impl DirectoryOctopusApp {
 
     /// Exécute la commande d'un bouton personnalisé via un shell (pour
     /// supporter pipes/redirections comme un utilisateur les taperait dans un
-    /// terminal), depuis le dossier du panneau actif. Si elle produit de la
-    /// sortie standard, elle s'affiche dans le visualisateur plein écran ;
-    /// sinon un échec remonte dans le pop-up d'erreur habituel.
-    fn run_custom_command(&self, command: &str) -> Option<Modal> {
+    /// terminal), depuis le dossier du panneau actif, sans bloquer l'interface
+    /// (cf. `poll_commands` pour le résultat).
+    fn run_custom_command(&mut self, command: &str, ctx: &egui::Context) {
         let panel = self.active_panel();
         let dir = PathBuf::from(&panel.path);
         // $1 (sh) / %1 (cmd) : le fichier/dossier sélectionné, le cas échéant
@@ -355,7 +358,33 @@ impl DirectoryOctopusApp {
             c
         };
         cmd.current_dir(&dir);
-        match cmd.output() {
+        let label = self
+            .buttons
+            .rows
+            .iter()
+            .flatten()
+            .flatten()
+            .find(|slot| slot.command.as_deref() == Some(command))
+            .map_or_else(|| command.to_owned(), |slot| slot.label.clone());
+        let ctx = ctx.clone();
+        match CommandJob::spawn(label, command.to_owned(), cmd, move || ctx.request_repaint()) {
+            Ok(job) => self.command_jobs.push(job),
+            Err(err) => self.modal = Some(Modal::Error(format!("Could not run {command}:\n{err}"))),
+        }
+    }
+
+    /// Affiche le résultat d'une commande terminée : sa sortie standard dans
+    /// le visualisateur plein écran, sinon un échec dans le pop-up d'erreur.
+    /// Tant qu'un pop-up est ouvert, les résultats patientent.
+    fn poll_commands(&mut self) {
+        if self.modal.is_some() {
+            return;
+        }
+        let Some((idx, result)) = self.command_jobs.iter().enumerate().find_map(|(i, job)| Some((i, job.poll()?))) else {
+            return;
+        };
+        let command = self.command_jobs.remove(idx).command;
+        self.modal = match result {
             Ok(output) => {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 if !stdout.trim().is_empty() {
@@ -380,7 +409,21 @@ impl DirectoryOctopusApp {
                 }
             }
             Err(err) => Some(Modal::Error(format!("Could not run {command}:\n{err}"))),
-        }
+        };
+    }
+
+    /// Texte de la barre de statut tant que des tâches de fond tournent.
+    fn running_commands_line(&self) -> Option<String> {
+        let Some(job) = self.command_jobs.first() else {
+            let since = self.left.dir_sizes.running_since().or_else(|| self.right.dir_sizes.running_since())?;
+            return Some(format!("GETTING SIZES {}s  [CANCEL]", since.elapsed().as_secs()));
+        };
+        let label: String = job.label.chars().take(24).collect();
+        let others = match self.command_jobs.len() - 1 {
+            0 => String::new(),
+            n => format!(" +{n}"),
+        };
+        Some(format!("RUNNING: {label} {}s{others}  [CANCEL]", job.started.elapsed().as_secs()))
     }
 
     /// Quitte le mode « Image viewer » (Échap ou second appui sur le bouton).
@@ -536,7 +579,7 @@ impl DirectoryOctopusApp {
             return;
         }
         if let Some(command) = action.strip_prefix("custom:") {
-            self.modal = self.run_custom_command(command);
+            self.run_custom_command(command, ctx);
             return;
         }
         if let Some((row_idx, col_idx)) = action.strip_prefix("add_button:").and_then(parse_row_col) {
@@ -558,6 +601,10 @@ impl DirectoryOctopusApp {
             return;
         }
         match action {
+            "get_sizes" => {
+                let ctx = ctx.clone();
+                self.active_panel_mut().get_sizes(move || ctx.request_repaint());
+            }
             "select_all" => self.active_panel_mut().select_all(),
             "select_none" => self.active_panel_mut().select_none(),
             "parent" => self.active_panel_mut().navigate_to_parent(),
@@ -857,7 +904,19 @@ impl eframe::App for DirectoryOctopusApp {
             .exact_size(theme::STATUS_BAR_HEIGHT)
             .frame(egui::Frame::new().fill(theme::BG_GREY).inner_margin(2.0))
             .show(ui, |ui| {
-                show_status_bar(ui, &self.disk_status_line, &self.clock_line);
+                let running = self.running_commands_line();
+                let disk = match self.active_panel().size_summary() {
+                    Some(sizes) => format!("{}  {sizes}", self.disk_status_line),
+                    None => self.disk_status_line.clone(),
+                };
+                if show_status_bar(ui, &disk, &self.clock_line, running.as_deref()) {
+                    if self.command_jobs.is_empty() {
+                        self.left.dir_sizes.cancel();
+                        self.right.dir_sizes.cancel();
+                    } else {
+                        self.command_jobs.remove(0).cancel();
+                    }
+                }
             });
 
         egui::Panel::bottom("button_bar")
@@ -929,6 +988,11 @@ impl eframe::App for DirectoryOctopusApp {
         theme::draw_bevel(ui.painter(), window_rect, true);
 
         self.poll_search(&ctx);
+        self.poll_commands();
+        if self.running_commands_line().is_some() {
+            // Pour le compteur de secondes de la barre de statut.
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
         if let Some(job) = &self.job {
             if let Some(outcome) = job.poll() {
                 let for_left = job.for_left;

@@ -145,7 +145,7 @@ pub fn read_image_dir(image: &Path, inner: &str) -> Vec<FileEntry> {
     let Some(img) = iso::image_for(image) else { return Vec::new() };
     img.list(inner)
         .into_iter()
-        .map(|r| FileEntry { name: r.name, size: Some(r.size as u64), is_dir: r.is_dir, modified: r.modified })
+        .map(|r| FileEntry { name: r.name, size: (!r.is_dir).then_some(r.size as u64), is_dir: r.is_dir, modified: r.modified })
         .collect()
 }
 

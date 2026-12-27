@@ -9,6 +9,7 @@ use egui::{Color32, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::archive;
+use crate::dir_size::DirSizes;
 use crate::disk_info;
 use crate::theme;
 
@@ -64,6 +65,8 @@ pub struct PanelState {
     /// Le curseur est sur la ligne « .. » (qui ne fait pas partie de `entries`).
     pub parent_selected: bool,
     pub active: bool,
+    /// Tailles des dossiers demandées par « Get Sizes ».
+    pub dir_sizes: DirSizes,
     /// Surveillance du dossier affiché (inotify/FSEvents/ReadDirectoryChangesW
     /// selon l'OS, via `notify`). Doit rester en vie tant qu'on veut recevoir
     /// des événements : `None` si son installation a échoué (permissions,
@@ -91,6 +94,7 @@ impl PanelState {
             reset_scroll: false,
             parent_selected: false,
             active: false,
+            dir_sizes: DirSizes::default(),
             watcher: None,
             fs_events: None,
             pending_refresh_since: None,
@@ -110,6 +114,7 @@ impl PanelState {
         self.path = path.display().to_string();
         self.path_input = self.path.clone();
         self.entries = read_directory(&path);
+        self.dir_sizes = DirSizes::default();
         self.selected.clear();
         self.parent_selected = false;
         self.reset_scroll = true;
@@ -165,6 +170,49 @@ impl PanelState {
     /// Les entrées (fichiers et dossiers confondus) actuellement sélectionnées.
     pub fn selected_entries(&self) -> impl Iterator<Item = &FileEntry> {
         self.selected.iter().filter_map(|&idx| self.entries.get(idx))
+    }
+
+    /// Taille à afficher et à additionner pour `entry`, et `false` si son
+    /// calcul est encore en cours.
+    fn shown_size(&self, entry: &FileEntry) -> (Option<u64>, bool) {
+        match self.dir_sizes.get(&entry.name) {
+            Some(s) if entry.is_dir => (Some(s.bytes), s.complete),
+            _ => (entry.size, true),
+        }
+    }
+
+    /// « Get Sizes » : les dossiers sélectionnés, ou tous s'il n'y en a aucun.
+    pub fn get_sizes(&mut self, on_update: impl Fn() + Send + 'static) {
+        let mut names: Vec<String> = self.selected_entries().filter(|e| e.is_dir).map(|e| e.name.clone()).collect();
+        if self.selected.is_empty() {
+            names = self.entries.iter().filter(|e| e.is_dir).map(|e| e.name.clone()).collect();
+        }
+        // Dans l'ordre affiché : le calcul progresse de haut en bas.
+        names.sort_by_key(|n| n.to_lowercase());
+        self.dir_sizes.start(PathBuf::from(&self.path), names, on_update);
+    }
+
+    /// Total de la sélection (ou de tout le dossier sans sélection), une fois
+    /// des tailles de dossiers demandées : « SEL: 1.2G », suivi de « + » tant
+    /// qu'il manque des dossiers.
+    pub fn size_summary(&self) -> Option<String> {
+        if self.dir_sizes.is_empty() {
+            return None;
+        }
+        let (label, entries): (_, Vec<&FileEntry>) = if self.selected.is_empty() {
+            ("TOTAL", self.entries.iter().collect())
+        } else {
+            ("SEL", self.selected_entries().collect())
+        };
+        let mut total = 0;
+        let mut partial = false;
+        for entry in entries {
+            let (size, complete) = self.shown_size(entry);
+            total += size.unwrap_or(0);
+            partial |= !complete || (entry.is_dir && self.dir_sizes.get(&entry.name).is_none());
+        }
+        let more = if partial { "+" } else { "" };
+        Some(format!("{label}: {}{more}", disk_info::human_size(total)))
     }
 
     /// Déplace la sélection de `delta` lignes (flèches haut/bas) : un seul
@@ -365,6 +413,7 @@ mod tests {
             reset_scroll: false,
             parent_selected: false,
             active: false,
+            dir_sizes: DirSizes::default(),
             watcher: None,
             fs_events: None,
             pending_refresh_since: None,
@@ -548,9 +597,10 @@ pub fn read_directory(path: &Path) -> Vec<FileEntry> {
             let Ok(file_type) = entry.file_type() else { continue };
             let name = entry.file_name().to_string_lossy().into_owned();
             let metadata = entry.metadata().ok();
-            let size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
+            // Pas de taille pour un dossier : seule « Get Sizes » en donne une.
+            let size = (!file_type.is_dir()).then(|| metadata.as_ref().map_or(0, |m| m.len()));
             let modified = metadata.as_ref().and_then(|m| m.modified().ok());
-            let file_entry = FileEntry { name, size: Some(size), is_dir: file_type.is_dir(), modified };
+            let file_entry = FileEntry { name, size, is_dir: file_type.is_dir(), modified };
             if file_type.is_dir() {
                 dirs.push(file_entry);
             } else {
@@ -582,6 +632,7 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
     // Relit le dossier si le watcher a signalé un changement externe depuis
     // la dernière frame (copie, suppression, édition d'un fichier...).
     panel.poll_fs_changes();
+    panel.dir_sizes.poll();
 
     let mut response = PanelResponse::default();
     let mut activated = false;
@@ -600,8 +651,10 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
     let header_right_text = if panel.selected.is_empty() {
         count_text
     } else {
-        let total_size: u64 = panel.selected_entries().filter_map(|e| e.size).sum();
-        format!("{} sel. ({total_size}) · {count_text}", panel.selected.len())
+        // Sans aucune taille connue (dossiers seuls), pas de total.
+        let total_size = panel.selected_entries().filter_map(|e| panel.shown_size(e).0).reduce(|a, b| a + b);
+        let total_size = total_size.map(|t| format!(" ({t})")).unwrap_or_default();
+        format!("{} sel.{total_size} · {count_text}", panel.selected.len())
     };
 
     let header_frame = egui::Frame::new().fill(header_bg).inner_margin(2.0).show(ui, |ui| {
@@ -756,11 +809,12 @@ pub fn show_panel(ui: &mut Ui, panel: &mut PanelState) -> PanelResponse {
                     // dépendantes de la longueur réelle du texte affiché —
                     // sinon la colonne date se décale selon le nombre de
                     // chiffres de la taille.
-                    if let Some(size) = entry.size {
+                    if let (Some(size), complete) = panel.shown_size(entry) {
+                        let more = if complete { "" } else { "+" };
                         painter.text(
                             egui::pos2(size_right_x, rect.top() + theme::LIST_TEXT_TOP_PADDING),
                             egui::Align2::RIGHT_TOP,
-                            disk_info::human_size(size),
+                            format!("{}{more}", disk_info::human_size(size)),
                             font_id.clone(),
                             fg,
                         );

@@ -1,7 +1,9 @@
 mod app;
 mod archive;
 mod button_bar;
+mod command_job;
 mod config;
+mod dir_size;
 mod disk_info;
 mod file_ops;
 mod grep;
