@@ -1,6 +1,6 @@
 # Maintainer: Nicolas BAUW <bauw.nicolas@gmail.com>
 pkgname=directory-octopus
-pkgver=1.2.1
+pkgver=1.3.0
 pkgrel=1
 pkgdesc="Retro-inspired dual-pane file manager"
 arch=('x86_64')
@@ -8,8 +8,8 @@ url="https://github.com/nicolasbauw/directory-octopus"
 license=('MIT' 'Apache-2.0')
 depends=('gcc-libs' 'glibc')
 makedepends=('cargo' 'upx')
-source=("$pkgname-$pkgver.tar.gz::https://github.com/nicolasbauw/directory-octopus/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP') # run `updpkgsums` once the v$pkgver tag has been pushed
+source=("$pkgname-$pkgver.tar.gz::https://github.com/nicolasbauw/directory-octopus/archive/refs/tags/$pkgver.tar.gz")
+sha256sums=('SKIP') # run `updpkgsums` once the $pkgver tag has been pushed
 
 build() {
     cd "$pkgname-$pkgver"
